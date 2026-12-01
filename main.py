@@ -286,33 +286,35 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 EXHAUSTED = set()
 # 모델별 혼잡(503) 횟수
 BUSY = {}
+# 한 모델이 이번 실행에서 이 횟수만큼 혼잡하면 더 쓰지 않는다
+BUSY_LIMIT = 3
+# 후보 모델이 모두 혼잡할 때 다음 바퀴 전 대기(초)
+BUSY_WAIT = 60
+
+# 정식 모델 이름만 쓴다. omni·preview·image 같은 변형은 무료 한도가 없거나 용도가 달라 제외
+FLASH_NAME = re.compile(r"^gemini-(\d+(?:\.\d+)?)-flash$")
+LITE_NAME = re.compile(r"^gemini-(\d+(?:\.\d+)?)-flash-lite$")
 
 
 def pick_models(client):
-    """이 API 키로 쓸 수 있는 Flash 계열 모델을 조회해 용도별 후보 목록 두 개를 돌려준다.
-    - 선별용: Lite 먼저(하루 한도가 넉넉함), 그다음 일반 Flash
-    - 분류용: 일반 Flash만 (Lite는 분류 규칙을 잘 지키지 못해 쓰지 않는다)"""
+    """이 API 키로 쓸 수 있는 모델을 조회해 용도별 후보 목록 두 개를 돌려준다. 최신 버전부터.
+    - 선별용: Flash Lite 먼저(하루 한도가 넉넉함), 그다음 Flash
+    - 분류용: Flash만 (Lite는 분류 규칙을 잘 지키지 못해 쓰지 않는다)"""
     if GEMINI_MODEL:
         return [GEMINI_MODEL], [GEMINI_MODEL]
-    skip = ("image", "tts", "audio", "live", "embedding", "exp", "thinking", "robotics", "computer")
-    found = []
+    lite, full = [], []
     for m in client.models.list():
         name = m.name.replace("models/", "")
         actions = getattr(m, "supported_actions", None) or []
-        if "flash" not in name or any(s in name for s in skip):
-            continue
         if actions and "generateContent" not in actions:
             continue
-        ver = re.search(r"gemini-(\d+(?:\.\d+)?)", name)
-        score = (
-            "preview" not in name,   # 정식 버전 우선 (미리보기 모델은 한도가 더 빡빡함)
-            float(ver[1]) if ver else 0,  # 그다음 최신 버전 순
-        )
-        found.append((score, name))
-    found.sort(reverse=True)
-    lite = [n for _, n in found if "lite" in n]
-    full = [n for _, n in found if "lite" not in n]
-    print(f"[모델 후보] 선별용 {(lite + full)[:4]} / 분류용 {full[:4]}")
+        if (v := FLASH_NAME.match(name)):
+            full.append((float(v[1]), name))
+        elif (v := LITE_NAME.match(name)):
+            lite.append((float(v[1]), name))
+    lite = [n for _, n in sorted(lite, reverse=True)]
+    full = [n for _, n in sorted(full, reverse=True)]
+    print(f"[모델 후보] 선별용 {(lite + full)[:4]} / 분류용 {full}")
     return lite + full, full
 
 
@@ -322,52 +324,65 @@ def retry_seconds(msg):
     return min(int(float(m[1])) + 3, 90) if m else 60
 
 
+def try_model(client, model, prompt, label):
+    """모델 하나에 요청한다. 성공하면 JSON 답, 실패하면 None과 실패 종류("busy" 또는 "other")."""
+    for attempt in range(2):
+        try:
+            resp = client.models.generate_content(
+                model=model,
+                contents=prompt,
+                config={"response_mime_type": "application/json"},
+            )
+            return json.loads(resp.text), None
+        except Exception as e:
+            msg = str(e)
+            if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+                # 어떤 한도에 걸렸는지 알 수 있도록 429는 메시지 전체를 남긴다
+                print(f"[AI 오류] {label} {model} {attempt + 1}회차 (한도 초과): {msg}")
+                if "PerDay" in msg or "limit: 0" in msg or attempt == 1:
+                    EXHAUSTED.add(model)
+                    print(f"[한도 소진] {model}: 이번 실행에서는 더 쓰지 않음")
+                    return None, "other"
+                wait = retry_seconds(msg)
+                print(f"[대기] 분당 한도로 보고 {wait}초 기다린 뒤 다시 시도")
+                time.sleep(wait)
+                continue
+            print(f"[AI 오류] {label} {model} {attempt + 1}회차: {msg[:200]}")
+            if any(c in msg for c in ("404", "403", "NOT_FOUND", "PERMISSION_DENIED")):
+                EXHAUSTED.add(model)
+                return None, "other"
+            if any(c in msg for c in ("503", "UNAVAILABLE")):
+                BUSY[model] = BUSY.get(model, 0) + 1
+                if BUSY[model] >= BUSY_LIMIT:
+                    EXHAUSTED.add(model)
+                    print(f"[혼잡 제외] {model}: {BUSY_LIMIT}번 혼잡해 이번 실행에서는 더 쓰지 않음")
+                return None, "busy"
+            time.sleep(15)  # 응답 형식 오류 등 일시적 오류는 잠시 쉬고 한 번 더
+    return None, "other"
+
+
 def ask_ai(client, models, prompt, label):
     """Gemini에게 지시문을 보내고 (JSON 답, 사용한 모델)을 돌려준다. 모두 실패하면 (None, None).
-    - 일일 한도 초과: 이번 실행에서 그 모델은 더 쓰지 않고 바로 다음 모델로
-    - 분당 한도 초과: 안내된 시간만큼 기다렸다가 같은 모델로 한 번 더
-    - 모델 없음·권한 없음: 이번 실행에서 제외 / 혼잡(503): 다음 모델로
+    - 후보 모델을 순서대로 시도한다
+    - 일일 한도 초과·모델 없음: 이번 실행에서 그 모델 제외 / 분당 한도: 기다렸다가 같은 모델로 한 번 더
+    - 혼잡(503): 다음 모델로. 한 바퀴 동안 모두 혼잡했으면 잠시 기다렸다가 한 바퀴 더 돈다
     성공한 모델이 맨 앞에 오도록 순서를 바꿔, 다음 요청도 그 모델부터 쓴다."""
-    for model in list(models):
-        if model in EXHAUSTED:
-            continue
-        for attempt in range(2):
-            try:
-                resp = client.models.generate_content(
-                    model=model,
-                    contents=prompt,
-                    config={"response_mime_type": "application/json"},
-                )
-                data = json.loads(resp.text)
+    for round_no in range(2):
+        any_busy = False
+        for model in list(models):
+            if model in EXHAUSTED:
+                continue
+            data, fail = try_model(client, model, prompt, label)
+            if fail is None:
                 print(f"[{label}] {model}: 응답 {len(data)}건")
                 models.remove(model)
                 models.insert(0, model)
                 return data, model
-            except Exception as e:
-                msg = str(e)
-                if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
-                    # 어떤 한도에 걸렸는지 알 수 있도록 429는 메시지 전체를 남긴다
-                    print(f"[AI 오류] {label} {model} {attempt + 1}회차 (한도 초과): {msg}")
-                    if "PerDay" in msg or "limit: 0" in msg or attempt == 1:
-                        EXHAUSTED.add(model)
-                        print(f"[한도 소진] {model}: 이번 실행에서는 더 쓰지 않음")
-                        break
-                    wait = retry_seconds(msg)
-                    print(f"[대기] 분당 한도로 보고 {wait}초 기다린 뒤 다시 시도")
-                    time.sleep(wait)
-                    continue
-                print(f"[AI 오류] {label} {model} {attempt + 1}회차: {msg[:200]}")
-                if any(c in msg for c in ("404", "403", "NOT_FOUND", "PERMISSION_DENIED")):
-                    EXHAUSTED.add(model)
-                    break
-                if any(c in msg for c in ("503", "UNAVAILABLE")):
-                    # 혼잡 실패도 일일 요청 수에 잡히는 것으로 보여, 두 번 혼잡이면 이번 실행에서 제외
-                    BUSY[model] = BUSY.get(model, 0) + 1
-                    if BUSY[model] >= 2:
-                        EXHAUSTED.add(model)
-                        print(f"[혼잡 제외] {model}: 두 번 혼잡해 이번 실행에서는 더 쓰지 않음")
-                    break
-                time.sleep(15)  # 응답 형식 오류 등 일시적 오류는 잠시 쉬고 한 번 더
+            any_busy = any_busy or fail == "busy"
+        if not any_busy or round_no == 1:
+            break
+        print(f"[대기] 후보 모델이 모두 혼잡해 {BUSY_WAIT}초 기다린 뒤 한 바퀴 더 시도")
+        time.sleep(BUSY_WAIT)
     return None, None
 
 
