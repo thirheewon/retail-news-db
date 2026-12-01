@@ -1,0 +1,20 @@
+name: daily-news
+
+on:
+  schedule:
+    - cron: "0 22 * * *"   # 매일 오전 7시(한국 시간). GitHub는 UTC 기준이라 22시로 적는다
+  workflow_dispatch:        # Actions 화면에서 직접 실행하는 버튼
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python main.py
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
