@@ -3,7 +3,7 @@
 
 하루 한 번 실행되어 다음을 수행한다.
 1. 리테일·패션 매체 RSS에서 최근 기사 수집
-2. 키워드로 1차 필터 (출점, 폐점, 팝업 등)
+2. 1차 선별: 키워드에 걸리면 통과, 안 걸리면 Gemini가 제목·요약을 보고 판단
 3. 기사 본문을 읽고 Gemini가 그룹·매장 변동·브랜드·장소·한 줄 요약을 채움
 4. 구글 시트 '전체 기사' 탭에 행 추가 (제목은 기사 링크로)
 """
@@ -56,18 +56,24 @@ FEEDS = [
 
 # 1차 필터: 제목이나 요약에 하나라도 있으면 AI 분류 대상으로 넘긴다.
 KEYWORDS = [
-    # 개점·출점
-    "출점", "오픈", "개점", "입점", "1호점", "플래그십", "단독매장", "매장", "점포",
+    # 개점·출점·이전
+    "출점", "오픈", "개점", "입점", "1호점", "플래그십", "단독매장", "매장", "점포", "스토어", "둥지", "문 열", "이전",
     # 폐점·퇴점
-    "폐점", "퇴점", "철수", "영업 종료", "영업종료", "계약 만료",
+    "폐점", "퇴점", "철수", "영업 종료", "영업종료", "계약 만료", "문 닫", "휴업",
     # 팝업
     "팝업",
-    # 리뉴얼·MD
-    "리뉴얼", "재단장", "MD", "이전", "확장",
-    # 국내 진출
-    "국내 진출", "한국 진출", "직진출", "상륙",
-    # 리테일 공간
-    "백화점", "쇼핑몰", "아울렛", "스타필드", "더현대", "롯데월드몰", "상권", "성수", "한남", "명동",
+    # 매장차별화 전략
+    "리뉴얼", "재단장", "콘셉트", "컨셉", "체험형", "디지털 매장", "공간",
+    # 시설 MD 개편
+    "MD", "테넌트", "확장",
+    # 국내·해외 진출
+    "국내 진출", "한국 진출", "직진출", "상륙", "해외 진출", "글로벌", "현지", "일본", "중국", "미국", "동남아",
+    # 유통 시설
+    "백화점", "쇼핑몰", "아울렛", "스타필드", "더현대", "롯데월드몰", "타임스퀘어", "아이파크몰", "편의점", "마트",
+    # 상권
+    "상권", "명동", "을지로", "익선", "북촌", "서촌", "동대문", "도산", "압구정", "청담", "가로수길", "세로수길",
+    "강남역", "코엑스", "잠실", "한남", "이태원", "용산", "홍대", "연남", "망원", "합정", "신촌", "성수", "건대",
+    "여의도", "영등포", "문래",
 ]
 
 USER_AGENT = "Mozilla/5.0 (retail-news-db; personal research bot)"
@@ -140,6 +146,33 @@ def keyword_hit(item):
 # ---------------------------------------------------------------
 # 2. AI 분류
 # ---------------------------------------------------------------
+# 1단계 선별에서 한 번에 보내는 기사 수. 제목과 짧은 요약만 보내므로 크게 잡아도 된다.
+SCREEN_BATCH = 40
+
+SCREEN_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일 임차 자문)의 리서치 보조다.
+아래 기사 목록에서 이 회사가 볼 필요가 있는 기사를 고른다.
+지금은 1차 선별이다. 고른 기사는 다음 단계에서 본문을 읽고 다시 판단하므로,
+놓치는 것이 잘못 고르는 것보다 훨씬 나쁘다. 애매하면 포함한다.
+
+포함: 아래 중 하나라도 해당하거나 해당할 가능성이 있는 기사
+- 패션·뷰티·라이프스타일·외식·유통 브랜드나 기업의 소식
+  (매장 출점·폐점·이전, 팝업, 매장 콘셉트·리뉴얼, 신제품, 마케팅, 실적, 투자, 인수합병)
+- 백화점·쇼핑몰·아울렛·대형마트·편의점 등 유통 시설과 상권 소식
+- 해외 브랜드의 국내 진출, 국내 브랜드의 해외 진출
+- 처음 보는 이름이라도 매장·공간·지역명(성수, 연남, 도산 등)과 함께 나오면 포함
+
+제외: 아래처럼 리테일 브랜드·매장·유통과 연결되지 않는 것이 분명한 기사
+- 원사·원단·봉제 등 제조·생산 공정, 섬유 수출입 통계
+- 주가·증시 시황, 정부 정책 일반, 업계 단체 행사 공지
+- 연예인 화보·스타일링처럼 브랜드 사업과 무관한 패션 콘텐츠
+
+각 기사는 번호, 제목, 짧은 요약으로 주어진다.
+포함할 기사의 번호만 JSON 배열로 답하라. 예: [0, 2, 5]
+다른 말은 쓰지 마라.
+
+{articles}
+"""
+
 PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일 임차 자문)의 리서치 보조다.
 아래 기사들의 본문을 끝까지 읽고 JSON 배열로만 답하라. 다른 말은 쓰지 마라.
 제목에 쓰인 단어가 아니라, 본문이 실제로 무엇을 말하는지를 기준으로 판단한다.
@@ -247,7 +280,49 @@ def pick_models(client):
     return names
 
 
+def ask_ai(client, models, prompt, label):
+    """Gemini에게 지시문을 보내고 JSON 답을 받는다.
+    후보 모델을 순서대로 시도하고, 한 모델이 막히면 다음 모델로 넘어간다.
+    성공한 모델이 맨 앞에 오도록 순서를 바꿔, 다음 요청도 그 모델부터 쓴다."""
+    for model in list(models):
+        for attempt in range(2):
+            try:
+                resp = client.models.generate_content(
+                    model=model,
+                    contents=prompt,
+                    config={"response_mime_type": "application/json"},
+                )
+                data = json.loads(resp.text)
+                print(f"[{label}] {model}: 응답 {len(data)}건")
+                models.remove(model)
+                models.insert(0, model)
+                return data
+            except Exception as e:
+                msg = str(e)
+                print(f"[AI 오류] {label} {model} {attempt + 1}회차: {msg[:150]}")
+                # 모델 없음(404), 권한 없음(403), 혼잡(503), 무료 등급 불가: 바로 다음 모델로
+                if any(c in msg for c in ("404", "403", "503", "UNAVAILABLE", "limit: 0")):
+                    break
+                time.sleep(15)  # 그 밖의 일시적 오류(한도 초과 등)는 잠시 쉬고 한 번 더
+    return None
+
+
+def screen(client, models, items):
+    """1단계: 키워드에 걸리지 않은 기사를 AI가 제목과 RSS 요약만 보고 1차 선별한다.
+    포함할 기사의 번호 집합을 돌려준다. AI가 실패하면 빈 집합(다음 실행 때 다시 선별)."""
+    keep = set()
+    for start in range(0, len(items), SCREEN_BATCH):
+        batch = items[start:start + SCREEN_BATCH]
+        lines = [f"[{i}] 제목: {it['title']} / 요약: {it['summary'][:150]}" for i, it in enumerate(batch)]
+        data = ask_ai(client, models, SCREEN_PROMPT.format(articles="\n".join(lines)), "1차 선별")
+        if isinstance(data, list):
+            keep |= {start + i for i in data if isinstance(i, int) and 0 <= i < len(batch)}
+        time.sleep(3)
+    return keep
+
+
 def classify(client, models, items, groups, brand_text, districts, loc_types, changes):
+    """2단계: 본문을 읽고 그룹·매장 변동·브랜드·장소·요약을 채운다."""
     lines = []
     for i, it in enumerate(items):
         body = it.get("body") or it["summary"]
@@ -260,29 +335,10 @@ def classify(client, models, items, groups, brand_text, districts, loc_types, ch
         brands=brand_text or "(아직 없음)",
         articles="\n\n".join(lines),
     )
-    # 후보 모델을 순서대로 시도한다. 한 모델이 막히면 다음 모델로 넘어간다.
-    # 성공한 모델이 맨 앞에 오도록 순서를 바꿔, 다음 묶음도 그 모델부터 쓴다.
-    for model in list(models):
-        for attempt in range(2):
-            try:
-                resp = client.models.generate_content(
-                    model=model,
-                    contents=prompt,
-                    config={"response_mime_type": "application/json"},
-                )
-                data = json.loads(resp.text)
-                print(f"[AI 분류] {model}: {len(data)}건 응답")
-                models.remove(model)
-                models.insert(0, model)
-                return {d["idx"]: d for d in data if isinstance(d, dict) and "idx" in d}
-            except Exception as e:
-                msg = str(e)
-                print(f"[AI 오류] {model} {attempt + 1}회차: {msg[:150]}")
-                # 모델 없음(404), 권한 없음(403), 혼잡(503), 무료 등급 불가: 바로 다음 모델로
-                if any(c in msg for c in ("404", "403", "503", "UNAVAILABLE", "limit: 0")):
-                    break
-                time.sleep(15)  # 그 밖의 일시적 오류(한도 초과 등)는 잠시 쉬고 한 번 더
-    return {}
+    data = ask_ai(client, models, prompt, "AI 분류")
+    if not isinstance(data, list):
+        return {}
+    return {d["idx"]: d for d in data if isinstance(d, dict) and "idx" in d}
 
 
 # ---------------------------------------------------------------
@@ -353,22 +409,38 @@ def main():
         for r in brand_rows if r and r[0] and not r[0].startswith("예시")
     )
 
-    # 수집 + 필터
-    candidates = []
+    # 수집: 아직 시트에 없고 기간 안에 있는 새 기사
+    fresh = []
     for media, url in FEEDS:
         for it in fetch_feed(media, url):
             if it["url"] in seen_urls:
                 continue
             if it["published"] and it["published"] < since:
                 continue
-            if not keyword_hit(it):
-                continue
             seen_urls.add(it["url"])
-            candidates.append(it)
+            fresh.append(it)
         time.sleep(2)  # 사이트에 부담을 주지 않도록 간격을 둔다
-    print(f"[필터 통과] {len(candidates)}건")
-    if not candidates:
+    print(f"[새 기사] {len(fresh)}건")
+    if not fresh:
         print("새 기사가 없습니다.")
+        return
+
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    models = pick_models(client)
+    if not models:
+        raise SystemExit("[중단] 사용할 수 있는 Gemini 모델을 찾지 못했습니다.")
+
+    # 1단계 선별: 키워드에 걸린 기사는 바로 통과, 나머지는 AI가 제목·요약을 보고 판단
+    hits = [it for it in fresh if keyword_hit(it)]
+    others = [it for it in fresh if not keyword_hit(it)]
+    picked = screen(client, models, others) if others else set()
+    candidates = hits + [it for i, it in enumerate(others) if i in picked]
+    dropped = [it for i, it in enumerate(others) if i not in picked]
+    print(f"[1차 선별] 키워드 통과 {len(hits)}건, AI 추가 통과 {len(picked)}건, 제외 {len(dropped)}건")
+    for it in dropped:
+        print(f"  - 제외: [{it['media']}] {it['title']}")
+    if not candidates:
+        print("선별된 기사가 없습니다.")
         return
 
     # 본문 읽기 (필터를 통과한 기사만)
@@ -378,11 +450,7 @@ def main():
     got = sum(1 for it in candidates if it["body"])
     print(f"[본문] {got}/{len(candidates)}건 읽음")
 
-    # AI 분류
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-    models = pick_models(client)
-    if not models:
-        raise SystemExit("[중단] 사용할 수 있는 Gemini 모델을 찾지 못했습니다.")
+    # 2단계 분류: 본문을 읽고 그룹·매장 변동·브랜드·장소·요약을 채움
     rows = []
     skipped = 0
     for start in range(0, len(candidates), BATCH_SIZE):
