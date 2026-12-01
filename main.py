@@ -5,7 +5,7 @@
 1. 리테일·패션 매체 RSS에서 최근 기사 수집
 2. 1차 선별: 키워드에 걸리면 통과, 안 걸리면 Gemini가 제목·요약을 보고 판단
 3. 기사 본문을 읽고 Gemini가 그룹·매장 변동·브랜드·장소·한 줄 요약을 채움
-4. 구글 시트 '전체 기사' 탭에 행 추가 (제목은 기사 링크로)
+4. 구글 시트 '전체 기사' 탭에 행 추가 (제목은 기사 링크로). 그룹 탭과 집계는 시트 수식이 자동으로 채운다
 
 모델 사용 원칙 (무료 등급 일일 한도 대응)
 - 1차 선별(제목 보고 고르기)은 하루 한도가 넉넉한 Flash Lite 우선
@@ -30,6 +30,10 @@ from google import genai
 # ---------------------------------------------------------------
 SHEET_ID = "1U5nagqqxw2IcCfjk-R1MnZOxq21oNrSB3af8eTE-pKI"
 ARTICLE_TAB = "전체 기사"
+# '전체 기사' 열 순서 (A~K). 시트 열을 바꾸면 여기와 main()의 rows.append 순서를 함께 바꾼다.
+# 그룹·매장 변동은 그룹 탭에는 표시되지 않지만, 탭 배치와 집계 수식의 기준이라 원본에는 남긴다.
+ARTICLE_COLUMNS = ["게재일", "매체", "제목", "그룹", "매장 변동", "브랜드", "운영사", "시설명", "상권", "입지 유형", "한 줄 요약"]
+TITLE_COL = ARTICLE_COLUMNS.index("제목")  # 중복 확인용 기사 링크가 들어 있는 열
 BRAND_TAB = "브랜드 마스터"
 CODE_TAB = "코드표"
 
@@ -456,12 +460,10 @@ def main():
     existing = art_ws.get_all_values(value_render_option="FORMULA")
     seen_urls = set()
     for row in existing[1:]:
-        if len(row) > 3:
-            m = re.match(r'=HYPERLINK\("([^"]+)"', str(row[3]))
+        if len(row) > TITLE_COL:
+            m = re.match(r'=HYPERLINK\("([^"]+)"', str(row[TITLE_COL]))
             if m:
                 seen_urls.add(m[1])
-    today_prefix = today.strftime("%Y%m%d")
-    today_count = sum(1 for row in existing[1:] if row and str(row[0]).startswith(today_prefix))
 
     code_ws = sh.worksheet(CODE_TAB)
     code_header = code_ws.row_values(1)
@@ -548,12 +550,10 @@ def main():
             district = r.get("district") if r.get("district") in districts else ""
             loc_type = r.get("location_type") if r.get("location_type") in loc_types else ""
             change, loc_type = fix_rules(group, change, district, loc_type)
-            today_count += 1
-            row_id = f"{today_prefix}-{today_count:03d}"
             # 정확도 기록용: 어떤 모델이 어떻게 분류했는지 남긴다
-            print(f"  - {row_id} ({used}): {group} / {change} / {district or '-'} | [{it['media']}] {it['title']}")
+            print(f"  - ({used}) {group} / {change} / {district or '-'} | [{it['media']}] {it['title']}")
+            # 열 순서는 시트 '전체 기사'와 같아야 한다 (ARTICLE_COLUMNS 참고)
             rows.append([
-                row_id,
                 it["published"].isoformat() if it["published"] else "",
                 it["media"],
                 hyperlink(it["url"], it["title"]),
