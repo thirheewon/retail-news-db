@@ -4,8 +4,8 @@
 하루 한 번 실행되어 다음을 수행한다.
 1. 리테일·패션 매체 RSS에서 최근 기사 수집
 2. 키워드로 1차 필터 (출점, 폐점, 팝업 등)
-3. Gemini가 그룹 분류, 브랜드 추출, 한 줄 요약
-4. 구글 시트 '전체 기사' 탭에 행 추가 (검수 상태: AI 제안)
+3. 기사 본문을 읽고 Gemini가 그룹·매장 변동·브랜드·장소·한 줄 요약을 채움
+4. 구글 시트 '전체 기사' 탭에 행 추가 (제목은 기사 링크로)
 """
 
 import json
@@ -147,36 +147,43 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 각 기사에 대해 다음 키를 가진 객체를 만든다.
 - "idx": 입력의 번호 그대로
 - "relevant": 패션·뷰티·라이프스타일·유통·외식 등 리테일 업계 기사면 true, 아예 무관하면 false
-- "group1": 기사의 핵심에 가장 맞는 그룹 하나
-- "group2": 핵심은 아니지만 분명히 함께 해당하는 그룹. 애매하면 ""로 둔다. "기타"는 group2에 쓰지 않는다
+- "group": 기사의 핵심 주제에 가장 맞는 그룹 하나
+- "store_change": 기사에서 매장이 실제로 생기거나 없어졌는지. 아래 '매장 변동 목록' 중 하나
 - "brands": 기사의 주인공인 브랜드명 (여러 개면 쉼표로 구분, 없으면 "")
 - "operator": 브랜드 운영사나 유통사 이름. 본문에 나온 경우만, 없으면 ""
-- "facility": 매장·팝업이 들어선 시설 이름 (예: 롯데백화점 울산점, 더현대 서울, 스타필드 하남). 가두 매장이거나 본문에 없으면 ""
-- "district": 아래 '상권 목록' 중 하나. 본문에 위치가 없으면 ""
+- "facility": 기사의 핵심이 되는 시설 하나의 이름 (예: 롯데백화점 울산점, 더현대 서울, 스타필드 하남). 가두 매장이거나, 본문에 없거나, 여러 매장을 나열하는 기사면 ""
+- "district": 아래 '상권 목록' 중 하나. 본문에 위치가 없거나 여러 지역을 나열하면 ""
 - "location_type": 아래 '입지 유형 목록' 중 하나. 본문에 없으면 ""
 - "summary": 한국어 한 문장, 80자 이내. 누가, 어디서, 무엇을 했는지. 기사 문장을 그대로 베끼지 말고 직접 쓸 것
-- "confidence": 아래 기준으로 "높음", "중간", "낮음" 중 하나
 
 그룹 정의 (이 이름만 사용):
-- 개점·출점: 브랜드가 새 매장을 열거나 입점함. 기존 매장의 이전·확장 재오픈도 포함
-- 폐점·퇴점: 브랜드가 매장을 닫거나 철수함. 시설의 휴업·폐점도 포함
+- 개점·출점: 브랜드가 새 매장을 열거나 입점하는 것이 기사의 핵심
+- 폐점·퇴점: 브랜드가 매장을 닫거나 철수하는 것이 기사의 핵심. 시설의 휴업·폐점도 포함
 - 팝업: 기간이 정해진 팝업스토어
-- 매장차별화 전략: 매장을 어떻게 만들고 운영하는지에 대한 전략. 매장 포맷·콘셉트, 공간 구성, 체험 요소, 디지털 설비(ESL, 사이니지 등), 문화·전시 공간 접목 등. 신규 매장이든 리뉴얼이든 이 내용이 기사의 핵심이면 group1로 둔다
+- 매장차별화 전략: 매장을 어떻게 만들고 운영하는지에 대한 전략. 매장 포맷·콘셉트, 공간 구성, 체험 요소, 디지털 설비(ESL, 사이니지 등), 문화·전시 공간 접목 등. 신규 매장이든 리뉴얼이든 이 내용이 핵심이면 여기
 - 시설 MD 개편: 쇼핑몰·백화점·아울렛 등 시설이 층이나 구역을 리뉴얼하거나 테넌트 구성을 바꿈. 주체는 시설
 - 국내 진출: 해외 브랜드가 한국에 처음 들어오거나, 한국 법인을 세워 직진출로 전환하거나, 국내 유통 계약을 맺음
-- 해외 진출: 한국 브랜드가 해외에 매장·팝업을 열거나, 해외 유통 채널(백화점, 편집숍, 온라인몰)에 입점하거나, 해외 법인·파트너 계약을 맺음. 해외 매출 성과도 해외 진출 전략의 일부로 다뤄지면 포함
+- 해외 진출: 한국 브랜드가 해외에 매장·팝업을 열거나, 해외 유통 채널에 입점하거나, 해외 법인·파트너 계약을 맺음
 - 실적·경영: 매출, 실적, 투자, 인수합병, 조직, 사업 구조 변화
 - 신제품·마케팅: 신제품, 협업 상품, 광고, 행사, 프로모션, 장식처럼 일시적인 연출
 - 기타: 위 어디에도 맞지 않음
 
-매장차별화 전략 판단 예시:
-- 기존 매장 모델을 백화점에 확대 입점했는데 본문 핵심이 ESL·디지털 사이니지·조명 거울 같은 설비 도입이면 → group1 매장차별화 전략, group2 개점·출점
-- 뷔페 매장에 문화 공간을 접목해 리뉴얼 오픈 → group1 매장차별화 전략
-- 연말을 맞아 매장 외관에 장식을 설치 → 신제품·마케팅 (일시적 연출은 매장 전략이 아님)
+매장 변동 정의 (이 값만 사용):
+- 출점: 기사에서 새 매장이 열렸거나 열릴 예정임. 팝업은 출점이 아니다
+- 폐점: 기사에서 매장이 닫혔거나 닫힐 예정임
+- 이전: 기존 매장이 다른 자리로 옮김
+- 없음: 위에 해당하지 않음
+그룹과 매장 변동은 따로 판단한다. 예: 실적 기사지만 본문에 신규 매장 개점이 나오면 group=실적·경영, store_change=출점
+
+판단 예시:
+- 기존 매장 모델을 백화점에 확대 입점했는데 본문 핵심이 ESL·디지털 사이니지·조명 거울 같은 설비 도입 → group=매장차별화 전략, store_change=출점
+- 뷔페 매장에 문화 공간을 접목해 리뉴얼 오픈 → group=매장차별화 전략, store_change=없음
+- 연말을 맞아 매장 외관에 장식을 설치 → group=신제품·마케팅, store_change=없음
+- 한국 브랜드가 한국과 미국에서 신제품을 동시 출시 → group=신제품·마케팅 (국내 진출이 아님)
 
 브랜드 규칙:
 - 매장을 내거나 상품을 파는 패션·뷰티·라이프스타일·외식·유통 브랜드만 적는다
-- 연예인, 캐릭터·IP, 기술 협업사, 입점 장소(백화점·쇼핑몰 이름)는 브랜드에 넣지 않는다
+- 연예인, 캐릭터·IP, 기술 협업사(예: 삼성전자, 구글), 입점 장소(백화점·쇼핑몰·마트 이름)는 브랜드에 넣지 않는다
 - 아래 '표준 브랜드명' 목록에 있으면 그 표기를 쓰고, 없으면 기사 표기를 쓴다
 
 장소 규칙:
@@ -190,20 +197,18 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
   신사동 가로수길과 세로수길은 서로 다른 상권으로 구분한다 / 성수동·서울숲·연무장길 → 성수
   더현대 대구 → 대구 / 스타필드 하남·고양·수원, 현대백화점 판교점 → 경기·인천
 
+요약 규칙:
+- 매장차별화 전략 기사는 무엇을 도입했는지(설비, 공간 구성 등)를 요약에 포함한다
+- 기사에 없는 정보는 추측하지 않는다
+
 상권 목록:
 {districts}
 
 입지 유형 목록:
 {loc_types}
 
-요약 규칙:
-- 매장차별화 전략 기사는 무엇을 도입했는지(설비, 공간 구성 등)를 요약에 포함한다
-- 기사에 없는 정보는 추측하지 않는다
-
-확신도 기준:
-- 높음: 그룹과 브랜드가 본문에 명확히 드러남
-- 중간: 그룹 판단에 해석이 필요하거나, 두 그룹 중 무엇이 핵심인지 애매함
-- 낮음: 본문이 짧거나 없어서 제목 위주로 판단함, 또는 리테일 관련성이 약함
+매장 변동 목록:
+{changes}
 
 표준 브랜드명 (별칭 포함):
 {brands}
@@ -242,7 +247,7 @@ def pick_models(client):
     return names
 
 
-def classify(client, models, items, groups, brand_text, districts, loc_types):
+def classify(client, models, items, groups, brand_text, districts, loc_types, changes):
     lines = []
     for i, it in enumerate(items):
         body = it.get("body") or it["summary"]
@@ -251,6 +256,7 @@ def classify(client, models, items, groups, brand_text, districts, loc_types):
         groups="\n".join(f"- {g}" for g in groups),
         districts=", ".join(districts),
         loc_types=", ".join(loc_types),
+        changes=", ".join(changes),
         brands=brand_text or "(아직 없음)",
         articles="\n\n".join(lines),
     )
@@ -282,6 +288,30 @@ def classify(client, models, items, groups, brand_text, districts, loc_types):
 # ---------------------------------------------------------------
 # 3. 시트
 # ---------------------------------------------------------------
+def hyperlink(url, title):
+    """제목 칸에 넣을 링크 수식. 제목 속 큰따옴표는 수식이 깨지지 않게 두 번 쓴다."""
+    return f'=HYPERLINK("{url.replace(chr(34), "%22")}", "{title.replace(chr(34), chr(34) * 2)}")'
+
+
+def clean_facility(facility):
+    """시설명은 핵심 시설 하나만. 여러 곳이 나열되면 비운다."""
+    facility = (facility or "").strip()
+    return "" if ("," in facility or " 및 " in facility) else facility
+
+
+def clean_brands(brands, facility):
+    """AI가 지시를 어기고 넣은 시설명·입점 장소를 브랜드에서 한 번 더 걸러 낸다."""
+    places = ("백화점", "쇼핑몰", "아울렛", "스타필드", "타임스퀘어", "더현대", "롯데월드몰", "아이파크몰", "코엑스몰", "마트")
+    kept = []
+    for b in [x.strip() for x in (brands or "").split(",") if x.strip()]:
+        if facility and (b in facility or facility in b):
+            continue
+        if any(p in b for p in places):
+            continue
+        kept.append(b)
+    return ", ".join(kept)
+
+
 def open_sheet():
     creds = json.loads(os.environ["GCP_SA_KEY"])
     gc = gspread.service_account_from_dict(creds)
@@ -295,10 +325,16 @@ def main():
     sh = open_sheet()
     art_ws = sh.worksheet(ARTICLE_TAB)
 
-    existing = art_ws.get_all_values()
-    seen_urls = {row[5] for row in existing[1:] if len(row) > 5}
+    # 제목 칸에 =HYPERLINK("주소", "제목") 형태로 링크가 들어 있으므로, 수식 그대로 읽어 주소를 꺼낸다
+    existing = art_ws.get_all_values(value_render_option="FORMULA")
+    seen_urls = set()
+    for row in existing[1:]:
+        if len(row) > 3:
+            m = re.match(r'=HYPERLINK\("([^"]+)"', str(row[3]))
+            if m:
+                seen_urls.add(m[1])
     today_prefix = today.strftime("%Y%m%d")
-    today_count = sum(1 for row in existing[1:] if row and row[0].startswith(today_prefix))
+    today_count = sum(1 for row in existing[1:] if row and str(row[0]).startswith(today_prefix))
 
     code_ws = sh.worksheet(CODE_TAB)
     code_header = code_ws.row_values(1)
@@ -310,6 +346,7 @@ def main():
     groups = code_list("그룹")
     districts = code_list("상권")
     loc_types = code_list("입지 유형")
+    changes = code_list("매장 변동")
     brand_rows = sh.worksheet(BRAND_TAB).get_all_values()[1:]
     brand_text = "\n".join(
         f"- {r[0]}" + (f" (별칭: {r[2]})" if len(r) > 2 and r[2] else "")
@@ -350,39 +387,33 @@ def main():
     skipped = 0
     for start in range(0, len(candidates), BATCH_SIZE):
         batch = candidates[start:start + BATCH_SIZE]
-        result = classify(client, models, batch, groups, brand_text, districts, loc_types)
+        result = classify(client, models, batch, groups, brand_text, districts, loc_types, changes)
         for i, it in enumerate(batch):
             r = result.get(i)
             if r is None:
-                # AI가 답하지 못한 기사는 시트에 쓰지 않는다. 다음 실행 때 다시 분류된다.
+                # AI가 답하지 못한 기사는 시트에 쓰지 않는다. 다음 실행 때 다시 분류된다
                 skipped += 1
                 continue
             if not r.get("relevant", True):
                 continue
-            g1 = r.get("group1") if r.get("group1") in groups else "기타"
-            g2 = r.get("group2") if r.get("group2") in groups else ""
-            if g2 in ("기타", g1):
-                g2 = ""
+            group = r.get("group") if r.get("group") in groups else "기타"
+            change = r.get("store_change") if r.get("store_change") in changes else "없음"
+            facility = clean_facility(r.get("facility", ""))
+            brands = clean_brands(r.get("brands", ""), facility)
             today_count += 1
             rows.append([
                 f"{today_prefix}-{today_count:03d}",
-                today.isoformat(),
                 it["published"].isoformat() if it["published"] else "",
                 it["media"],
-                it["title"],
-                it["url"],
-                g1,
-                g2,
-                r.get("brands", ""),
+                hyperlink(it["url"], it["title"]),
+                group,
+                change,
+                brands,
                 r.get("operator", ""),
-                r.get("facility", ""),
+                facility,
                 r.get("district") if r.get("district") in districts else "",
                 r.get("location_type") if r.get("location_type") in loc_types else "",
                 r.get("summary", ""),
-                "",
-                r.get("confidence", "낮음"),
-                "AI 제안",
-                "",
             ])
         time.sleep(5)
 
