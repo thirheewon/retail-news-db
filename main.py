@@ -189,9 +189,10 @@ def classify(client, models, items, groups, brand_text):
         brands=brand_text or "(아직 없음)",
         articles="\n\n".join(lines),
     )
-    while models:
-        model = models[0]
-        for attempt in range(3):
+    # 후보 모델을 순서대로 시도한다. 한 모델이 막히면 다음 모델로 넘어간다.
+    # 성공한 모델이 맨 앞에 오도록 순서를 바꿔, 다음 묶음도 그 모델부터 쓴다.
+    for model in list(models):
+        for attempt in range(2):
             try:
                 resp = client.models.generate_content(
                     model=model,
@@ -200,17 +201,16 @@ def classify(client, models, items, groups, brand_text):
                 )
                 data = json.loads(resp.text)
                 print(f"[AI 분류] {model}: {len(data)}건 응답")
+                models.remove(model)
+                models.insert(0, model)
                 return {d["idx"]: d for d in data if isinstance(d, dict) and "idx" in d}
             except Exception as e:
                 msg = str(e)
-                print(f"[AI 오류] {model} {attempt + 1}회차: {msg[:200]}")
-                # 모델이 없거나 무료 등급에서 못 쓰는 경우: 다음 후보 모델로 넘어간다
-                if "404" in msg or "403" in msg or ("429" in msg and "limit: 0" in msg):
+                print(f"[AI 오류] {model} {attempt + 1}회차: {msg[:150]}")
+                # 모델 없음(404), 권한 없음(403), 혼잡(503), 무료 등급 불가: 바로 다음 모델로
+                if any(c in msg for c in ("404", "403", "503", "UNAVAILABLE", "limit: 0")):
                     break
-                time.sleep(20 * (attempt + 1))  # 일시적 한도 초과일 수 있어 잠시 쉰다
-        else:
-            return {}
-        models.pop(0)
+                time.sleep(15)  # 그 밖의 일시적 오류(한도 초과 등)는 잠시 쉬고 한 번 더
     return {}
 
 
