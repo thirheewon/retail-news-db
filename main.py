@@ -2,7 +2,7 @@
 리테일 브랜드 동향 DB 자동 수집기
 
 하루 한 번 실행되어 다음을 수행한다.
-1. 리테일·패션 매체 RSS에서 최근 기사 수집
+1. 리테일·패션 매체 8곳에서 최근 기사 수집 (RSS, 뉴스 사이트맵, 목록 페이지)
 2. 1차 선별: 키워드에 걸리면 통과, 안 걸리면 Gemini가 제목·요약을 보고 판단
 3. 기사 본문을 읽고 Gemini가 그룹·매장 변동·브랜드·장소·한 줄 요약을 채움
 4. 구글 시트 '전체 기사' 탭에 행 추가 (제목은 기사 링크로). 그룹 탭과 집계는 시트 수식이 자동으로 채운다
@@ -13,16 +13,19 @@
 - Flash가 모두 일일 한도에 걸리면 남은 기사는 보류하고 다음 실행 때 분류한다
 """
 
+import html
 import json
 import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urljoin
 
 import feedparser
 import gspread
 import requests
 import trafilatura
+from lxml import html as lxml_html  # trafilatura와 함께 설치된다
 from google import genai
 
 # ---------------------------------------------------------------
@@ -55,16 +58,25 @@ BODY_LIMIT = 8000
 
 KST = timezone(timedelta(hours=9))
 
+# 수집 대상. (매체 이름, 읽는 방식, 주소)
 # 매체 이름은 시트 '코드표'의 매체 목록과 같게 쓴다.
-FEEDS = [
-    ("테넌트뉴스", "https://tnnews.co.kr/feed/"),
-    ("리테일톡", "https://retailtalk.co.kr/rss/"),
-    ("한국섬유신문", "https://www.ktnews.com/rss/allArticle.xml"),
-    ("비즈워치 생활경제", "https://news.bizwatch.co.kr/rss/service/consumer"),
-    # 아래 매체는 접속 방식 확인 후 추가 예정
-    # ("어패럴뉴스", ""),
-    # ("패션인사이트", ""),
-    # ("한국경제 유통산업", ""),
+# 읽는 방식:
+#   rss          : RSS 피드
+#   news_sitemap : 검색엔진용 뉴스 사이트맵 (최신 기사 제목·게재 시각이 들어 있어 RSS처럼 쓴다)
+#   hankyung     : 한국경제 섹션 목록 페이지
+#   fashioninsight: 패션인사이트 목록 페이지 (날짜가 없어 기사 페이지에서 읽는다)
+SOURCES = [
+    ("테넌트뉴스", "rss", "https://tnnews.co.kr/feed/"),
+    ("리테일톡", "rss", "https://retailtalk.co.kr/rss/"),
+    ("한국섬유신문", "rss", "https://www.ktnews.com/rss/allArticle.xml"),
+    ("비즈워치 생활경제", "rss", "https://news.bizwatch.co.kr/rss/service/consumer"),
+    ("어패럴뉴스", "news_sitemap", "https://www.apparelnews.co.kr/news_sitemap.xml"),
+    ("패션비즈", "news_sitemap", "https://fashionbiz.co.kr/server-sitemap.xml"),
+    ("한국경제", "hankyung", "https://www.hankyung.com/industry/1215"),   # 유통산업
+    ("한국경제", "hankyung", "https://www.hankyung.com/industry/1216"),   # F&B·뷰티패션
+    ("패션인사이트", "fashioninsight", "https://www.fi.co.kr/main/list.asp?SectionStr=News&page=1"),
+    ("패션인사이트", "fashioninsight", "https://www.fi.co.kr/main/list.asp?SectionStr=News&page=2"),
+    # 팝가(popga.co.kr)는 기사가 아니라 팝업 목록이라 별도로 추가 예정
 ]
 
 # 1차 필터: 제목이나 요약에 하나라도 있으면 AI 분류 대상으로 넘긴다.
@@ -95,37 +107,134 @@ USER_AGENT = "Mozilla/5.0 (retail-news-db; personal research bot)"
 # ---------------------------------------------------------------
 # 1. 수집
 # ---------------------------------------------------------------
-def fetch_feed(media, url):
-    """RSS 하나를 읽어 기사 목록을 돌려준다. 실패하면 빈 목록."""
-    try:
-        resp = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=20)
-        resp.raise_for_status()
-    except Exception as e:
-        print(f"[수집 실패] {media}: {e}")
-        return []
+def get_page(url):
+    """페이지를 받아 온다. 응답 헤더에 한글 인코딩이 없으면(패션인사이트 EUC-KR 등)
+    HTML 안의 charset 표시를 읽고, 그것도 없으면 내용으로 추정한다."""
+    resp = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=20)
+    resp.raise_for_status()
+    if "charset" not in (resp.headers.get("content-type") or "").lower():
+        m = re.search(rb'charset=["\']?([\w-]+)', resp.content[:3000], re.I)
+        resp.encoding = m[1].decode() if m else resp.apparent_encoding
+    return resp
 
-    parsed = feedparser.parse(resp.content)
+
+def clean_text(s, limit=300):
+    """HTML 태그·엔티티·CDATA를 걷어 내고 공백을 정리한다."""
+    s = (s or "").replace("<![CDATA[", "").replace("]]>", "")
+    s = html.unescape(re.sub(r"<[^>]+>", " ", s))
+    return re.sub(r"\s+", " ", s).strip()[:limit]
+
+
+def make_item(media, title, url, summary, published):
+    return {"media": media, "title": title, "url": url, "summary": summary, "published": published}
+
+
+def to_kst_date(raw):
+    """'2026-12-01T15:47:06+09:00', '2026.12.01 17:53' 같은 문자열을 KST 날짜로. 못 읽으면 None."""
+    raw = (raw or "").strip()
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return (dt.astimezone(KST) if dt.tzinfo else dt).date()
+    except ValueError:
+        pass
+    m = re.search(r"(\d{4})[-./](\d{1,2})[-./](\d{1,2})", raw)
+    return datetime(int(m[1]), int(m[2]), int(m[3])).date() if m else None
+
+
+def read_rss(media, url):
+    parsed = feedparser.parse(get_page(url).content)
     items = []
     for entry in parsed.entries:
         title = (entry.get("title") or "").strip()
         link = (entry.get("link") or "").strip()
-        if not title or not link:
+        if title and link:
+            items.append(make_item(media, title, link, clean_text(entry.get("summary", "")), parse_date(entry)))
+    return items
+
+
+def read_news_sitemap(media, url):
+    """뉴스 사이트맵: <url> 하나가 기사 하나. 제목·게재 시각(·키워드)이 들어 있다."""
+    xml = get_page(url).text
+    items = []
+    for block in re.findall(r"<url>(.*?)</url>", xml, re.S):
+        loc = re.search(r"<loc>(.*?)</loc>", block, re.S)
+        title = re.search(r"<news:title>(.*?)</news:title>", block, re.S)
+        if not (loc and title):
             continue
-        summary = re.sub(r"<[^>]+>", " ", entry.get("summary", "") or "")
-        summary = re.sub(r"\s+", " ", summary).strip()[:300]
-        items.append({
-            "media": media,
-            "title": title,
-            "url": link,
-            "summary": summary,
-            "published": parse_date(entry),
-        })
-    print(f"[수집] {media}: {len(items)}건")
+        date = re.search(r"<news:publication_date>(.*?)</news:publication_date>", block, re.S)
+        keywords = re.search(r"<news:keywords>(.*?)</news:keywords>", block, re.S)
+        items.append(make_item(
+            media,
+            clean_text(title[1]),
+            html.unescape(loc[1].strip()),
+            clean_text(keywords[1]) if keywords else "",
+            to_kst_date(date[1]) if date else None,
+        ))
+    return items
+
+
+def read_hankyung(media, url):
+    """한국경제 섹션 목록: ul.news-list > li 마다 제목(.news-tit)·요약(.lead)·시각(.txt-date)."""
+    doc = lxml_html.fromstring(get_page(url).text)
+    items = []
+    for li in doc.xpath('//ul[contains(@class,"news-list")]/li'):
+        a = li.xpath('.//*[contains(@class,"news-tit")]//a[@href]')
+        if not a:
+            continue
+        lead = li.xpath('.//p[contains(@class,"lead")]')
+        date = li.xpath('.//p[contains(@class,"txt-date")]')
+        items.append(make_item(
+            media,
+            clean_text(a[0].text_content()),
+            urljoin(url, a[0].get("href")),
+            clean_text(lead[0].text_content()) if lead else "",
+            to_kst_date(date[0].text_content()) if date else None,
+        ))
+    return items
+
+
+def read_fashioninsight(media, url):
+    """패션인사이트 목록: 기사마다 a.inbox 안에 제목(h3.tit)·요약(p.tit_p). 날짜는 목록에 없다."""
+    doc = lxml_html.fromstring(get_page(url).text)
+    items = []
+    for a in doc.xpath('//a[contains(@href,"view.asp?idx=")]'):
+        title = a.xpath('.//h3[contains(@class,"tit")]')
+        if not title:
+            continue
+        summary = a.xpath('.//p[contains(@class,"tit_p")]')
+        items.append(make_item(
+            media,
+            clean_text(title[0].text_content()),
+            urljoin(url, a.get("href")),
+            clean_text(summary[0].text_content()) if summary else "",
+            None,  # 본문을 읽을 때 기사 페이지에서 채운다
+        ))
+    return items
+
+
+READERS = {
+    "rss": read_rss,
+    "news_sitemap": read_news_sitemap,
+    "hankyung": read_hankyung,
+    "fashioninsight": read_fashioninsight,
+}
+
+
+def collect(media, kind, url):
+    """수집 대상 하나를 읽어 기사 목록을 돌려준다. 실패하면 빈 목록 (다른 매체는 계속 수집)."""
+    try:
+        items = READERS[kind](media, url)
+    except Exception as e:
+        print(f"[수집 실패] {media} ({url}): {e}")
+        return []
+    print(f"[수집] {media}: {len(items)}건" + ("" if kind == "rss" else f" ({kind})"))
+    if not items:
+        print(f"[수집 경고] {media}: 0건. 사이트 구조가 바뀌었을 수 있습니다 ({url})")
     return items
 
 
 def parse_date(entry):
-    """기사 날짜를 KST 날짜로. 읽을 수 없으면 None."""
+    """RSS 기사 날짜를 KST 날짜로. 읽을 수 없으면 None."""
     # 한국섬유신문처럼 '2026-11-30 21:46:52' 형식은 이미 한국 시간이므로 그대로 쓴다
     raw = entry.get("published") or entry.get("updated") or ""
     m = re.match(r"(\d{4})-(\d{2})-(\d{2})", raw)
@@ -138,16 +247,23 @@ def parse_date(entry):
     return None
 
 
-def fetch_body(url):
+def page_date(page_html):
+    """기사 페이지의 메타 정보에서 게재일을 찾는다. 못 찾으면 None."""
+    m = re.search(r'(?:published_time|start_time|datePublished)[^>]*?(\d{4}-\d{2}-\d{2})', page_html)
+    return to_kst_date(m[1]) if m else None
+
+
+def fetch_body(it):
     """기사 페이지에서 광고·메뉴·관련기사를 걷어 내고 본문만 뽑는다.
-    본문은 AI 분류에만 쓰고 시트에는 저장하지 않는다."""
+    본문은 AI 분류에만 쓰고 시트에는 저장하지 않는다. 목록에 날짜가 없던 기사는 여기서 날짜를 채운다."""
     try:
-        resp = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=20)
-        resp.raise_for_status()
-        text = trafilatura.extract(resp.text, include_comments=False, include_tables=False) or ""
+        page = get_page(it["url"]).text
+        if it["published"] is None:
+            it["published"] = page_date(page)
+        text = trafilatura.extract(page, include_comments=False, include_tables=False) or ""
         return re.sub(r"\s+", " ", text).strip()[:BODY_LIMIT]
     except Exception as e:
-        print(f"[본문 실패] {url}: {e}")
+        print(f"[본문 실패] {it['url']}: {e}")
         return ""
 
 
@@ -504,8 +620,8 @@ def main():
 
     # 수집: 아직 시트에 없고 기간 안에 있는 새 기사
     fresh = []
-    for media, url in FEEDS:
-        for it in fetch_feed(media, url):
+    for media, kind, url in SOURCES:
+        for it in collect(media, kind, url):
             if it["url"] in seen_urls:
                 continue
             if it["published"] and it["published"] < since:
@@ -538,7 +654,7 @@ def main():
 
     # 본문 읽기 (필터를 통과한 기사만)
     for it in candidates:
-        it["body"] = fetch_body(it["url"])
+        it["body"] = fetch_body(it)
         time.sleep(1)
     got = sum(1 for it in candidates if it["body"])
     print(f"[본문] {got}/{len(candidates)}건 읽음")
