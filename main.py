@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 import feedparser
 import gspread
 import requests
+import trafilatura
 from google import genai
 
 # ---------------------------------------------------------------
@@ -33,8 +34,11 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "")
 # 며칠 전 기사까지 볼지 (하루 한 번 실행하지만, 실패한 날을 대비해 여유를 둔다)
 LOOKBACK_DAYS = 3
 
-# 한 번에 AI에 보내는 기사 수
-BATCH_SIZE = 15
+# 한 번에 AI에 보내는 기사 수. 본문 전체를 보내므로 무료 등급 처리량 한도를 넘지 않게 작게 둔다.
+BATCH_SIZE = 5
+
+# 기사 하나당 본문 상한. 일반 기사는 다 들어가고, 페이지를 잘못 읽어 엉뚱한 글이 길게 들어오는 경우만 막는다.
+BODY_LIMIT = 8000
 
 KST = timezone(timedelta(hours=9))
 
@@ -115,6 +119,19 @@ def parse_date(entry):
     return None
 
 
+def fetch_body(url):
+    """기사 페이지에서 광고·메뉴·관련기사를 걷어 내고 본문만 뽑는다.
+    본문은 AI 분류에만 쓰고 시트에는 저장하지 않는다."""
+    try:
+        resp = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=20)
+        resp.raise_for_status()
+        text = trafilatura.extract(resp.text, include_comments=False, include_tables=False) or ""
+        return re.sub(r"\s+", " ", text).strip()[:BODY_LIMIT]
+    except Exception as e:
+        print(f"[본문 실패] {url}: {e}")
+        return ""
+
+
 def keyword_hit(item):
     text = item["title"] + " " + item["summary"]
     return any(k in text for k in KEYWORDS)
@@ -123,31 +140,76 @@ def keyword_hit(item):
 # ---------------------------------------------------------------
 # 2. AI 분류
 # ---------------------------------------------------------------
-PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일 자문)의 리서치 보조다.
-아래 기사들을 하나씩 읽고 JSON 배열로만 답하라. 다른 말은 쓰지 마라.
+PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일 임차 자문)의 리서치 보조다.
+아래 기사들의 본문을 끝까지 읽고 JSON 배열로만 답하라. 다른 말은 쓰지 마라.
+제목에 쓰인 단어가 아니라, 본문이 실제로 무엇을 말하는지를 기준으로 판단한다.
 
 각 기사에 대해 다음 키를 가진 객체를 만든다.
 - "idx": 입력의 번호 그대로
-- "relevant": 오프라인 매장·공간·유통 채널과 관련 있으면 true, 아니면 false
-  (신제품 출시, 광고 캠페인, 인사, 주가처럼 공간과 무관한 기사도 리테일 기업이면 relevant=true로 두고 그룹을 맞게 고른다.
-   패션·뷰티·유통과 아예 무관한 기사만 false)
-- "group1": 아래 목록 중 가장 맞는 하나
-- "group2": 두 번째로 해당하는 그룹이 있으면 그 이름, 없으면 ""
-- "brands": 기사의 핵심 브랜드명 (여러 개면 쉼표로 구분, 없으면 "")
-- "operator": 브랜드 운영사나 유통사 이름 (기사에 나온 경우만, 없으면 "")
-- "summary": 무슨 일이 어디서 언제 일어나는지 한국어 한 문장, 60자 이내. 기사 문장을 그대로 베끼지 말고 직접 쓸 것
-- "confidence": "높음", "중간", "낮음" 중 하나
+- "relevant": 패션·뷰티·라이프스타일·유통·외식 등 리테일 업계 기사면 true, 아예 무관하면 false
+- "group1": 기사의 핵심에 가장 맞는 그룹 하나
+- "group2": 핵심은 아니지만 분명히 함께 해당하는 그룹. 애매하면 ""로 둔다. "기타"는 group2에 쓰지 않는다
+- "brands": 기사의 주인공인 브랜드명 (여러 개면 쉼표로 구분, 없으면 "")
+- "operator": 브랜드 운영사나 유통사 이름. 본문에 나온 경우만, 없으면 ""
+- "facility": 매장·팝업이 들어선 시설 이름 (예: 롯데백화점 울산점, 더현대 서울, 스타필드 하남). 가두 매장이거나 본문에 없으면 ""
+- "district": 아래 '상권 목록' 중 하나. 본문에 위치가 없으면 ""
+- "location_type": 아래 '입지 유형 목록' 중 하나. 본문에 없으면 ""
+- "summary": 한국어 한 문장, 80자 이내. 누가, 어디서, 무엇을 했는지. 기사 문장을 그대로 베끼지 말고 직접 쓸 것
+- "confidence": 아래 기준으로 "높음", "중간", "낮음" 중 하나
 
-그룹 목록 (이 이름만 사용):
-{groups}
+그룹 정의 (이 이름만 사용):
+- 개점·출점: 브랜드가 새 매장을 열거나 입점함. 기존 매장의 이전·확장 재오픈도 포함
+- 폐점·퇴점: 브랜드가 매장을 닫거나 철수함. 시설의 휴업·폐점도 포함
+- 팝업: 기간이 정해진 팝업스토어
+- 매장차별화 전략: 매장을 어떻게 만들고 운영하는지에 대한 전략. 매장 포맷·콘셉트, 공간 구성, 체험 요소, 디지털 설비(ESL, 사이니지 등), 문화·전시 공간 접목 등. 신규 매장이든 리뉴얼이든 이 내용이 기사의 핵심이면 group1로 둔다
+- 시설 MD 개편: 쇼핑몰·백화점·아울렛 등 시설이 층이나 구역을 리뉴얼하거나 테넌트 구성을 바꿈. 주체는 시설
+- 국내 진출: 해외 브랜드가 한국에 처음 들어오거나, 한국 법인을 세워 직진출로 전환하거나, 국내 유통 계약을 맺음
+- 해외 진출: 한국 브랜드가 해외에 매장·팝업을 열거나, 해외 유통 채널(백화점, 편집숍, 온라인몰)에 입점하거나, 해외 법인·파트너 계약을 맺음. 해외 매출 성과도 해외 진출 전략의 일부로 다뤄지면 포함
+- 실적·경영: 매출, 실적, 투자, 인수합병, 조직, 사업 구조 변화
+- 신제품·마케팅: 신제품, 협업 상품, 광고, 행사, 프로모션, 장식처럼 일시적인 연출
+- 기타: 위 어디에도 맞지 않음
 
-규칙:
-- 기사에 없는 정보는 추측하지 말고 ""로 둔다
-- 브랜드는 아래 '표준 브랜드명' 목록에 있으면 그 표기를 쓴다. 없으면 기사 표기를 쓴다
-- 한 기사에 철수와 신규 입점이 같이 나오면 group1=폐점·퇴점, group2=개점·출점처럼 둘 다 적는다
+매장차별화 전략 판단 예시:
+- 기존 매장 모델을 백화점에 확대 입점했는데 본문 핵심이 ESL·디지털 사이니지·조명 거울 같은 설비 도입이면 → group1 매장차별화 전략, group2 개점·출점
+- 뷔페 매장에 문화 공간을 접목해 리뉴얼 오픈 → group1 매장차별화 전략
+- 연말을 맞아 매장 외관에 장식을 설치 → 신제품·마케팅 (일시적 연출은 매장 전략이 아님)
+
+브랜드 규칙:
+- 매장을 내거나 상품을 파는 패션·뷰티·라이프스타일·외식·유통 브랜드만 적는다
+- 연예인, 캐릭터·IP, 기술 협업사, 입점 장소(백화점·쇼핑몰 이름)는 브랜드에 넣지 않는다
+- 아래 '표준 브랜드명' 목록에 있으면 그 표기를 쓰고, 없으면 기사 표기를 쓴다
+
+장소 규칙:
+- 해외에서 일어난 일이면 district는 "해외"
+- 온라인몰·앱 등 오프라인 공간이 없으면 district는 "온라인", location_type은 ""
+- 상권 목록에 딱 맞는 곳이 없으면 가장 가까운 넓은 범주(기타 서울, 경기·인천, 부산, 기타 지방 등)를 고른다
+- 시설이 있는 곳의 상권으로 판단한다. 헷갈리기 쉬운 예:
+  더현대 서울 → 여의도 / 타임스퀘어·신세계 영등포 → 영등포 / 스타필드 코엑스몰·현대백화점 무역센터점 → 삼성·코엑스
+  롯데월드몰·롯데백화점 잠실점 → 잠실 / 신세계 강남점·고속터미널 → 기타 서울 / 롯데백화점 본점·신세계 본점 → 명동
+  도산공원·도산대로 일대 → 도산 / 압구정로데오역 일대 → 압구정로데오 / 청담 명품거리 → 청담
+  신사동 가로수길과 세로수길은 서로 다른 상권으로 구분한다 / 성수동·서울숲·연무장길 → 성수
+  더현대 대구 → 대구 / 스타필드 하남·고양·수원, 현대백화점 판교점 → 경기·인천
+
+상권 목록:
+{districts}
+
+입지 유형 목록:
+{loc_types}
+
+요약 규칙:
+- 매장차별화 전략 기사는 무엇을 도입했는지(설비, 공간 구성 등)를 요약에 포함한다
+- 기사에 없는 정보는 추측하지 않는다
+
+확신도 기준:
+- 높음: 그룹과 브랜드가 본문에 명확히 드러남
+- 중간: 그룹 판단에 해석이 필요하거나, 두 그룹 중 무엇이 핵심인지 애매함
+- 낮음: 본문이 짧거나 없어서 제목 위주로 판단함, 또는 리테일 관련성이 약함
 
 표준 브랜드명 (별칭 포함):
 {brands}
+
+사용 가능한 그룹 이름:
+{groups}
 
 기사:
 {articles}
@@ -180,12 +242,15 @@ def pick_models(client):
     return names
 
 
-def classify(client, models, items, groups, brand_text):
+def classify(client, models, items, groups, brand_text, districts, loc_types):
     lines = []
     for i, it in enumerate(items):
-        lines.append(f"[{i}] 매체: {it['media']}\n제목: {it['title']}\n요약: {it['summary']}")
+        body = it.get("body") or it["summary"]
+        lines.append(f"[{i}] 매체: {it['media']}\n제목: {it['title']}\n본문: {body}")
     prompt = PROMPT.format(
         groups="\n".join(f"- {g}" for g in groups),
+        districts=", ".join(districts),
+        loc_types=", ".join(loc_types),
         brands=brand_text or "(아직 없음)",
         articles="\n\n".join(lines),
     )
@@ -235,7 +300,16 @@ def main():
     today_prefix = today.strftime("%Y%m%d")
     today_count = sum(1 for row in existing[1:] if row and row[0].startswith(today_prefix))
 
-    groups = [g for g in sh.worksheet(CODE_TAB).col_values(1)[1:] if g]
+    code_ws = sh.worksheet(CODE_TAB)
+    code_header = code_ws.row_values(1)
+
+    def code_list(name):
+        col = code_header.index(name) + 1
+        return [v for v in code_ws.col_values(col)[1:] if v]
+
+    groups = code_list("그룹")
+    districts = code_list("상권")
+    loc_types = code_list("입지 유형")
     brand_rows = sh.worksheet(BRAND_TAB).get_all_values()[1:]
     brand_text = "\n".join(
         f"- {r[0]}" + (f" (별칭: {r[2]})" if len(r) > 2 and r[2] else "")
@@ -260,6 +334,13 @@ def main():
         print("새 기사가 없습니다.")
         return
 
+    # 본문 읽기 (필터를 통과한 기사만)
+    for it in candidates:
+        it["body"] = fetch_body(it["url"])
+        time.sleep(1)
+    got = sum(1 for it in candidates if it["body"])
+    print(f"[본문] {got}/{len(candidates)}건 읽음")
+
     # AI 분류
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     models = pick_models(client)
@@ -269,7 +350,7 @@ def main():
     skipped = 0
     for start in range(0, len(candidates), BATCH_SIZE):
         batch = candidates[start:start + BATCH_SIZE]
-        result = classify(client, models, batch, groups, brand_text)
+        result = classify(client, models, batch, groups, brand_text, districts, loc_types)
         for i, it in enumerate(batch):
             r = result.get(i)
             if r is None:
@@ -280,6 +361,8 @@ def main():
                 continue
             g1 = r.get("group1") if r.get("group1") in groups else "기타"
             g2 = r.get("group2") if r.get("group2") in groups else ""
+            if g2 in ("기타", g1):
+                g2 = ""
             today_count += 1
             rows.append([
                 f"{today_prefix}-{today_count:03d}",
@@ -292,6 +375,9 @@ def main():
                 g2,
                 r.get("brands", ""),
                 r.get("operator", ""),
+                r.get("facility", ""),
+                r.get("district") if r.get("district") in districts else "",
+                r.get("location_type") if r.get("location_type") in loc_types else "",
                 r.get("summary", ""),
                 "",
                 r.get("confidence", "낮음"),
