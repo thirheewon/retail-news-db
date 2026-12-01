@@ -27,8 +27,8 @@ ARTICLE_TAB = "전체 기사"
 BRAND_TAB = "브랜드 마스터"
 CODE_TAB = "코드표"
 
-# Gemini 모델 이름. AI Studio에서 무료로 쓸 수 있는 모델로 바꿀 수 있다.
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
+# Gemini 모델 이름. 비워 두면 실행할 때 쓸 수 있는 Flash 모델을 자동으로 고른다.
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "")
 
 # 며칠 전 기사까지 볼지 (하루 한 번 실행하지만, 실패한 날을 대비해 여유를 둔다)
 LOOKBACK_DAYS = 3
@@ -154,7 +154,33 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 """
 
 
-def classify(client, items, groups, brand_text):
+def pick_models(client):
+    """이 API 키로 쓸 수 있는 Flash 모델 후보를 최신 버전 순으로 돌려준다."""
+    if GEMINI_MODEL:
+        return [GEMINI_MODEL]
+    skip = ("image", "tts", "audio", "live", "embedding", "exp", "thinking", "robotics", "computer")
+    found = []
+    for m in client.models.list():
+        name = m.name.replace("models/", "")
+        actions = getattr(m, "supported_actions", None) or []
+        if "flash" not in name or any(s in name for s in skip):
+            continue
+        if actions and "generateContent" not in actions:
+            continue
+        ver = re.search(r"gemini-(\d+(?:\.\d+)?)", name)
+        score = (
+            "preview" not in name,   # 정식 버전 우선 (미리보기 모델은 한도가 더 빡빡함)
+            "lite" not in name,      # lite보다 일반 Flash 우선
+            float(ver[1]) if ver else 0,  # 그다음 최신 버전 순
+        )
+        found.append((score, name))
+    found.sort(reverse=True)
+    names = [n for _, n in found]
+    print(f"[모델 후보] {names[:5]}")
+    return names
+
+
+def classify(client, models, items, groups, brand_text):
     lines = []
     for i, it in enumerate(items):
         lines.append(f"[{i}] 매체: {it['media']}\n제목: {it['title']}\n요약: {it['summary']}")
@@ -163,18 +189,28 @@ def classify(client, items, groups, brand_text):
         brands=brand_text or "(아직 없음)",
         articles="\n\n".join(lines),
     )
-    for attempt in range(3):
-        try:
-            resp = client.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=prompt,
-                config={"response_mime_type": "application/json"},
-            )
-            data = json.loads(resp.text)
-            return {d["idx"]: d for d in data if isinstance(d, dict) and "idx" in d}
-        except Exception as e:
-            print(f"[AI 오류] {attempt + 1}회차: {e}")
-            time.sleep(20 * (attempt + 1))  # 무료 한도에 걸렸을 수 있어 잠시 쉰다
+    while models:
+        model = models[0]
+        for attempt in range(3):
+            try:
+                resp = client.models.generate_content(
+                    model=model,
+                    contents=prompt,
+                    config={"response_mime_type": "application/json"},
+                )
+                data = json.loads(resp.text)
+                print(f"[AI 분류] {model}: {len(data)}건 응답")
+                return {d["idx"]: d for d in data if isinstance(d, dict) and "idx" in d}
+            except Exception as e:
+                msg = str(e)
+                print(f"[AI 오류] {model} {attempt + 1}회차: {msg[:200]}")
+                # 모델이 없거나 무료 등급에서 못 쓰는 경우: 다음 후보 모델로 넘어간다
+                if "404" in msg or "403" in msg or ("429" in msg and "limit: 0" in msg):
+                    break
+                time.sleep(20 * (attempt + 1))  # 일시적 한도 초과일 수 있어 잠시 쉰다
+        else:
+            return {}
+        models.pop(0)
     return {}
 
 
@@ -226,16 +262,20 @@ def main():
 
     # AI 분류
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    models = pick_models(client)
+    if not models:
+        raise SystemExit("[중단] 사용할 수 있는 Gemini 모델을 찾지 못했습니다.")
     rows = []
+    skipped = 0
     for start in range(0, len(candidates), BATCH_SIZE):
         batch = candidates[start:start + BATCH_SIZE]
-        result = classify(client, batch, groups, brand_text)
+        result = classify(client, models, batch, groups, brand_text)
         for i, it in enumerate(batch):
             r = result.get(i)
             if r is None:
-                # AI가 답하지 못한 기사는 사람이 보도록 '기타'로 남긴다
-                r = {"relevant": True, "group1": "기타", "group2": "", "brands": "",
-                     "operator": "", "summary": "", "confidence": "낮음"}
+                # AI가 답하지 못한 기사는 시트에 쓰지 않는다. 다음 실행 때 다시 분류된다.
+                skipped += 1
+                continue
             if not r.get("relevant", True):
                 continue
             g1 = r.get("group1") if r.get("group1") in groups else "기타"
@@ -262,7 +302,9 @@ def main():
 
     if rows:
         art_ws.append_rows(rows, value_input_option="USER_ENTERED", table_range="A1")
-    print(f"[완료] 시트에 {len(rows)}건 추가")
+    print(f"[완료] 시트에 {len(rows)}건 추가, AI 미응답으로 보류 {skipped}건")
+    if candidates and not rows and skipped:
+        raise SystemExit("[실패] AI 분류가 모두 실패했습니다. 위 [AI 오류] 로그를 확인하세요.")
 
 
 if __name__ == "__main__":
