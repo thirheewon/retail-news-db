@@ -6,6 +6,11 @@
 2. 1차 선별: 키워드에 걸리면 통과, 안 걸리면 Gemini가 제목·요약을 보고 판단
 3. 기사 본문을 읽고 Gemini가 그룹·매장 변동·브랜드·장소·한 줄 요약을 채움
 4. 구글 시트 '전체 기사' 탭에 행 추가 (제목은 기사 링크로)
+
+모델 사용 원칙 (무료 등급 일일 한도 대응)
+- 1차 선별(제목 보고 고르기)은 하루 한도가 넉넉한 Flash Lite 우선
+- 2단계 분류(본문 읽고 판단)는 일반 Flash만 사용. Lite로는 넘어가지 않는다
+- Flash가 모두 일일 한도에 걸리면 남은 기사는 보류하고 다음 실행 때 분류한다
 """
 
 import json
@@ -34,8 +39,12 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "")
 # 며칠 전 기사까지 볼지 (하루 한 번 실행하지만, 실패한 날을 대비해 여유를 둔다)
 LOOKBACK_DAYS = 3
 
-# 한 번에 AI에 보내는 기사 수. 본문 전체를 보내므로 무료 등급 처리량 한도를 넘지 않게 작게 둔다.
+# 한 번에 AI에 보내는 기사 수. 한 번에 너무 많이 읽히면 분류 품질이 떨어질 수 있어 작게 둔다.
+# (무료 등급에서 먼저 걸리는 것은 분당 토큰이 아니라 일일 요청 수. 한도가 모자라면 늘려도 된다)
 BATCH_SIZE = 5
+
+# 2단계 분류 요청 사이 대기(초). Flash 무료 등급은 분당 5회라 12초 이상 간격을 둔다.
+CLASSIFY_INTERVAL = 13
 
 # 기사 하나당 본문 상한. 일반 기사는 다 들어가고, 페이지를 잘못 읽어 엉뚱한 글이 길게 들어오는 경우만 막는다.
 BODY_LIMIT = 8000
@@ -183,6 +192,7 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 - "group": 기사의 핵심 주제에 가장 맞는 그룹 하나
 - "store_change": 기사에서 매장이 실제로 생기거나 없어졌는지. 아래 '매장 변동 목록' 중 하나
 - "brands": 기사의 주인공인 브랜드명 (여러 개면 쉼표로 구분, 없으면 "")
+- "store_change"와 장소 항목은 본문에 근거가 있을 때만 채운다. 근거가 없으면 "없음" 또는 ""로 둔다
 - "operator": 브랜드 운영사나 유통사 이름. 본문에 나온 경우만, 없으면 ""
 - "facility": 기사의 핵심이 되는 시설 하나의 이름 (예: 롯데백화점 울산점, 더현대 서울, 스타필드 하남). 가두 매장이거나, 본문에 없거나, 여러 매장을 나열하는 기사면 ""
 - "district": 아래 '상권 목록' 중 하나. 본문에 위치가 없거나 여러 지역을 나열하면 ""
@@ -202,26 +212,40 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 - 기타: 위 어디에도 맞지 않음
 
 매장 변동 정의 (이 값만 사용):
-- 출점: 기사에서 새 매장이 열렸거나 열릴 예정임. 팝업은 출점이 아니다
+- 출점: 기사에서 특정 브랜드의 새 매장이 열렸거나 열릴 예정이고, 본문에 그 매장의 위치나 시설이 나옴
 - 폐점: 기사에서 매장이 닫혔거나 닫힐 예정임
 - 이전: 기존 매장이 다른 자리로 옮김
 - 없음: 위에 해당하지 않음
 그룹과 매장 변동은 따로 판단한다. 예: 실적 기사지만 본문에 신규 매장 개점이 나오면 group=실적·경영, store_change=출점
+아래는 모두 store_change=없음이다. 이 경우를 출점으로 적는 실수가 잦으니 특히 주의한다.
+- 팝업스토어 (기간이 정해진 매장). 해외 팝업도 마찬가지
+- 같은 자리의 기존 매장 리뉴얼·재오픈
+- 기존 매장에서 신제품·협업 상품을 발매하거나 행사를 여는 것
+- 온라인몰·앱 오픈, 온라인 기획전
+- "오프라인 매장 확대"처럼 구체적인 새 매장이 본문에 없는 일반적 언급
 
 판단 예시:
 - 기존 매장 모델을 백화점에 확대 입점했는데 본문 핵심이 ESL·디지털 사이니지·조명 거울 같은 설비 도입 → group=매장차별화 전략, store_change=출점
 - 뷔페 매장에 문화 공간을 접목해 리뉴얼 오픈 → group=매장차별화 전략, store_change=없음
 - 연말을 맞아 매장 외관에 장식을 설치 → group=신제품·마케팅, store_change=없음
 - 한국 브랜드가 한국과 미국에서 신제품을 동시 출시 → group=신제품·마케팅 (국내 진출이 아님)
+- 글로벌 브랜드가 다른 브랜드와 협업 컬렉션을 온·오프라인 매장에서 출시 → group=신제품·마케팅, store_change=없음
+- 국내 브랜드가 도쿄에 팝업을 염 → group=해외 진출, store_change=없음, district=해외
+- 대형마트 체인의 다수 점포가 영업 중단 → group=폐점·퇴점 또는 실적·경영, store_change=폐점, district="" (여러 지역)
 
 브랜드 규칙:
 - 매장을 내거나 상품을 파는 패션·뷰티·라이프스타일·외식·유통 브랜드만 적는다
 - 연예인, 캐릭터·IP, 기술 협업사(예: 삼성전자, 구글), 입점 장소(백화점·쇼핑몰·마트 이름)는 브랜드에 넣지 않는다
+- 단, 유통사·유통 채널 자체가 기사의 주인공이면(예: 롯데마트가 신메뉴 출시, 이마트가 신규점 개점) 그 이름을 브랜드에 넣는다
 - 아래 '표준 브랜드명' 목록에 있으면 그 표기를 쓰고, 없으면 기사 표기를 쓴다
 
 장소 규칙:
+- district는 기사의 핵심 매장·시설·행사가 실제로 있는 곳 하나다. 회사 본사 위치나 기사 주제와 무관한 지명으로 정하지 않는다
+- 본문에 장소가 없거나(실적·인사·신제품·광고 기사 등), 전국·여러 지역에 걸치면 district와 location_type 모두 ""
+- location_type은 district를 정할 수 있을 때만 채운다
 - 해외에서 일어난 일이면 district는 "해외"
-- 온라인몰·앱 등 오프라인 공간이 없으면 district는 "온라인", location_type은 ""
+- 온라인몰·앱·온라인 기획전처럼 기사의 핵심이 온라인 채널이면 district는 "온라인", location_type은 ""
+  (단순히 장소가 안 나오는 신제품·광고·실적 기사는 "온라인"이 아니라 "")
 - 상권 목록에 딱 맞는 곳이 없으면 가장 가까운 넓은 범주(기타 서울, 경기·인천, 부산, 기타 지방 등)를 고른다
 - 시설이 있는 곳의 상권으로 판단한다. 헷갈리기 쉬운 예:
   더현대 서울 → 여의도 / 타임스퀘어·신세계 영등포 → 영등포 / 스타필드 코엑스몰·현대백화점 무역센터점 → 삼성·코엑스
@@ -254,10 +278,18 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 """
 
 
+# 이번 실행에서 일일 한도가 끝났거나 쓸 수 없는 모델. 다시 시도하지 않는다.
+EXHAUSTED = set()
+# 모델별 혼잡(503) 횟수
+BUSY = {}
+
+
 def pick_models(client):
-    """이 API 키로 쓸 수 있는 Flash 모델 후보를 최신 버전 순으로 돌려준다."""
+    """이 API 키로 쓸 수 있는 Flash 계열 모델을 조회해 용도별 후보 목록 두 개를 돌려준다.
+    - 선별용: Lite 먼저(하루 한도가 넉넉함), 그다음 일반 Flash
+    - 분류용: 일반 Flash만 (Lite는 분류 규칙을 잘 지키지 못해 쓰지 않는다)"""
     if GEMINI_MODEL:
-        return [GEMINI_MODEL]
+        return [GEMINI_MODEL], [GEMINI_MODEL]
     skip = ("image", "tts", "audio", "live", "embedding", "exp", "thinking", "robotics", "computer")
     found = []
     for m in client.models.list():
@@ -270,21 +302,31 @@ def pick_models(client):
         ver = re.search(r"gemini-(\d+(?:\.\d+)?)", name)
         score = (
             "preview" not in name,   # 정식 버전 우선 (미리보기 모델은 한도가 더 빡빡함)
-            "lite" not in name,      # lite보다 일반 Flash 우선
             float(ver[1]) if ver else 0,  # 그다음 최신 버전 순
         )
         found.append((score, name))
     found.sort(reverse=True)
-    names = [n for _, n in found]
-    print(f"[모델 후보] {names[:5]}")
-    return names
+    lite = [n for _, n in found if "lite" in n]
+    full = [n for _, n in found if "lite" not in n]
+    print(f"[모델 후보] 선별용 {(lite + full)[:4]} / 분류용 {full[:4]}")
+    return lite + full, full
+
+
+def retry_seconds(msg):
+    """429 오류 메시지에 적힌 재시도 대기 시간(초). 없으면 60초."""
+    m = re.search(r"retry(?:Delay)?\D{0,10}(\d+(?:\.\d+)?)\s*s", msg, re.I)
+    return min(int(float(m[1])) + 3, 90) if m else 60
 
 
 def ask_ai(client, models, prompt, label):
-    """Gemini에게 지시문을 보내고 JSON 답을 받는다.
-    후보 모델을 순서대로 시도하고, 한 모델이 막히면 다음 모델로 넘어간다.
+    """Gemini에게 지시문을 보내고 (JSON 답, 사용한 모델)을 돌려준다. 모두 실패하면 (None, None).
+    - 일일 한도 초과: 이번 실행에서 그 모델은 더 쓰지 않고 바로 다음 모델로
+    - 분당 한도 초과: 안내된 시간만큼 기다렸다가 같은 모델로 한 번 더
+    - 모델 없음·권한 없음: 이번 실행에서 제외 / 혼잡(503): 다음 모델로
     성공한 모델이 맨 앞에 오도록 순서를 바꿔, 다음 요청도 그 모델부터 쓴다."""
     for model in list(models):
+        if model in EXHAUSTED:
+            continue
         for attempt in range(2):
             try:
                 resp = client.models.generate_content(
@@ -296,15 +338,33 @@ def ask_ai(client, models, prompt, label):
                 print(f"[{label}] {model}: 응답 {len(data)}건")
                 models.remove(model)
                 models.insert(0, model)
-                return data
+                return data, model
             except Exception as e:
                 msg = str(e)
-                print(f"[AI 오류] {label} {model} {attempt + 1}회차: {msg[:150]}")
-                # 모델 없음(404), 권한 없음(403), 혼잡(503), 무료 등급 불가: 바로 다음 모델로
-                if any(c in msg for c in ("404", "403", "503", "UNAVAILABLE", "limit: 0")):
+                if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+                    # 어떤 한도에 걸렸는지 알 수 있도록 429는 메시지 전체를 남긴다
+                    print(f"[AI 오류] {label} {model} {attempt + 1}회차 (한도 초과): {msg}")
+                    if "PerDay" in msg or "limit: 0" in msg or attempt == 1:
+                        EXHAUSTED.add(model)
+                        print(f"[한도 소진] {model}: 이번 실행에서는 더 쓰지 않음")
+                        break
+                    wait = retry_seconds(msg)
+                    print(f"[대기] 분당 한도로 보고 {wait}초 기다린 뒤 다시 시도")
+                    time.sleep(wait)
+                    continue
+                print(f"[AI 오류] {label} {model} {attempt + 1}회차: {msg[:200]}")
+                if any(c in msg for c in ("404", "403", "NOT_FOUND", "PERMISSION_DENIED")):
+                    EXHAUSTED.add(model)
                     break
-                time.sleep(15)  # 그 밖의 일시적 오류(한도 초과 등)는 잠시 쉬고 한 번 더
-    return None
+                if any(c in msg for c in ("503", "UNAVAILABLE")):
+                    # 혼잡 실패도 일일 요청 수에 잡히는 것으로 보여, 두 번 혼잡이면 이번 실행에서 제외
+                    BUSY[model] = BUSY.get(model, 0) + 1
+                    if BUSY[model] >= 2:
+                        EXHAUSTED.add(model)
+                        print(f"[혼잡 제외] {model}: 두 번 혼잡해 이번 실행에서는 더 쓰지 않음")
+                    break
+                time.sleep(15)  # 응답 형식 오류 등 일시적 오류는 잠시 쉬고 한 번 더
+    return None, None
 
 
 def screen(client, models, items):
@@ -314,7 +374,7 @@ def screen(client, models, items):
     for start in range(0, len(items), SCREEN_BATCH):
         batch = items[start:start + SCREEN_BATCH]
         lines = [f"[{i}] 제목: {it['title']} / 요약: {it['summary'][:150]}" for i, it in enumerate(batch)]
-        data = ask_ai(client, models, SCREEN_PROMPT.format(articles="\n".join(lines)), "1차 선별")
+        data, _ = ask_ai(client, models, SCREEN_PROMPT.format(articles="\n".join(lines)), "1차 선별")
         if isinstance(data, list):
             keep |= {start + i for i in data if isinstance(i, int) and 0 <= i < len(batch)}
         time.sleep(3)
@@ -335,10 +395,10 @@ def classify(client, models, items, groups, brand_text, districts, loc_types, ch
         brands=brand_text or "(아직 없음)",
         articles="\n\n".join(lines),
     )
-    data = ask_ai(client, models, prompt, "AI 분류")
+    data, model = ask_ai(client, models, prompt, "AI 분류")
     if not isinstance(data, list):
-        return {}
-    return {d["idx"]: d for d in data if isinstance(d, dict) and "idx" in d}
+        return {}, None
+    return {d["idx"]: d for d in data if isinstance(d, dict) and "idx" in d}, model
 
 
 # ---------------------------------------------------------------
@@ -356,16 +416,27 @@ def clean_facility(facility):
 
 
 def clean_brands(brands, facility):
-    """AI가 지시를 어기고 넣은 시설명·입점 장소를 브랜드에서 한 번 더 걸러 낸다."""
+    """AI가 지시를 어기고 넣은 시설명·입점 장소를 브랜드에서 한 번 더 걸러 낸다.
+    입점 장소는 기사에 시설명이 있을 때만 걸러 낸다. 시설명이 없는 기사에서
+    '롯데마트', '이마트'처럼 유통사 자체가 주인공인 경우는 브랜드로 남긴다."""
     places = ("백화점", "쇼핑몰", "아울렛", "스타필드", "타임스퀘어", "더현대", "롯데월드몰", "아이파크몰", "코엑스몰", "마트")
     kept = []
     for b in [x.strip() for x in (brands or "").split(",") if x.strip()]:
         if facility and (b in facility or facility in b):
             continue
-        if any(p in b for p in places):
+        if facility and any(p in b for p in places):
             continue
         kept.append(b)
     return ", ".join(kept)
+
+
+def fix_rules(group, change, district, loc_type):
+    """프롬프트 규칙 중 AI가 자주 어기는 것을 코드로 한 번 더 맞춘다."""
+    if group == "팝업" and change == "출점":
+        change = "없음"          # 팝업은 출점이 아니다
+    if not district or district == "온라인":
+        loc_type = ""            # 상권을 정할 수 없으면 입지 유형도 비운다
+    return change, loc_type
 
 
 def open_sheet():
@@ -426,14 +497,14 @@ def main():
         return
 
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-    models = pick_models(client)
-    if not models:
-        raise SystemExit("[중단] 사용할 수 있는 Gemini 모델을 찾지 못했습니다.")
+    screen_models, classify_models = pick_models(client)
+    if not classify_models:
+        raise SystemExit("[중단] 분류에 쓸 Gemini Flash 모델을 찾지 못했습니다.")
 
     # 1단계 선별: 키워드에 걸린 기사는 바로 통과, 나머지는 AI가 제목·요약을 보고 판단
     hits = [it for it in fresh if keyword_hit(it)]
     others = [it for it in fresh if not keyword_hit(it)]
-    picked = screen(client, models, others) if others else set()
+    picked = screen(client, screen_models, others) if others else set()
     candidates = hits + [it for i, it in enumerate(others) if i in picked]
     dropped = [it for i, it in enumerate(others) if i not in picked]
     print(f"[1차 선별] 키워드 통과 {len(hits)}건, AI 추가 통과 {len(picked)}건, 제외 {len(dropped)}건")
@@ -453,9 +524,14 @@ def main():
     # 2단계 분류: 본문을 읽고 그룹·매장 변동·브랜드·장소·요약을 채움
     rows = []
     skipped = 0
+    irrelevant = []
     for start in range(0, len(candidates), BATCH_SIZE):
         batch = candidates[start:start + BATCH_SIZE]
-        result = classify(client, models, batch, groups, brand_text, districts, loc_types, changes)
+        if all(m in EXHAUSTED for m in classify_models):
+            # 분류용 Flash가 모두 일일 한도에 걸림. Lite로 넘어가지 않고 남은 기사는 다음 실행으로 미룬다
+            skipped += len(batch)
+            continue
+        result, used = classify(client, classify_models, batch, groups, brand_text, districts, loc_types, changes)
         for i, it in enumerate(batch):
             r = result.get(i)
             if r is None:
@@ -463,14 +539,21 @@ def main():
                 skipped += 1
                 continue
             if not r.get("relevant", True):
+                irrelevant.append(it)
                 continue
             group = r.get("group") if r.get("group") in groups else "기타"
             change = r.get("store_change") if r.get("store_change") in changes else "없음"
             facility = clean_facility(r.get("facility", ""))
             brands = clean_brands(r.get("brands", ""), facility)
+            district = r.get("district") if r.get("district") in districts else ""
+            loc_type = r.get("location_type") if r.get("location_type") in loc_types else ""
+            change, loc_type = fix_rules(group, change, district, loc_type)
             today_count += 1
+            row_id = f"{today_prefix}-{today_count:03d}"
+            # 정확도 기록용: 어떤 모델이 어떻게 분류했는지 남긴다
+            print(f"  - {row_id} ({used}): {group} / {change} / {district or '-'} | [{it['media']}] {it['title']}")
             rows.append([
-                f"{today_prefix}-{today_count:03d}",
+                row_id,
                 it["published"].isoformat() if it["published"] else "",
                 it["media"],
                 hyperlink(it["url"], it["title"]),
@@ -479,17 +562,19 @@ def main():
                 brands,
                 r.get("operator", ""),
                 facility,
-                r.get("district") if r.get("district") in districts else "",
-                r.get("location_type") if r.get("location_type") in loc_types else "",
+                district,
+                loc_type,
                 r.get("summary", ""),
             ])
-        time.sleep(5)
+        time.sleep(CLASSIFY_INTERVAL)
 
+    for it in irrelevant:
+        print(f"  - 무관 판정(시트 제외): [{it['media']}] {it['title']}")
     if rows:
         art_ws.append_rows(rows, value_input_option="USER_ENTERED", table_range="A1")
-    print(f"[완료] 시트에 {len(rows)}건 추가, AI 미응답으로 보류 {skipped}건")
+    print(f"[완료] 시트에 {len(rows)}건 추가, 무관 판정 {len(irrelevant)}건, 보류 {skipped}건 (보류는 다음 실행 때 다시 분류)")
     if candidates and not rows and skipped:
-        raise SystemExit("[실패] AI 분류가 모두 실패했습니다. 위 [AI 오류] 로그를 확인하세요.")
+        raise SystemExit("[실패] AI 분류가 모두 실패했습니다. 위 [AI 오류]·[한도 소진] 로그를 확인하세요.")
 
 
 if __name__ == "__main__":
