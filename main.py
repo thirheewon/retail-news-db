@@ -78,13 +78,14 @@ SOURCES = [
     ("리테일톡", "rss", "https://retailtalk.co.kr/rss/"),
     ("한국섬유신문", "rss", "https://www.ktnews.com/rss/allArticle.xml"),
     ("비즈워치 생활경제", "rss", "https://news.bizwatch.co.kr/rss/service/consumer"),
+    ("식품외식경제", "rss", "https://www.foodbank.co.kr/rss/allArticle.xml"),          # F&B·외식 (12/2 추가)
     ("어패럴뉴스", "news_sitemap", "https://www.apparelnews.co.kr/news_sitemap.xml"),
     ("패션비즈", "news_sitemap", "https://fashionbiz.co.kr/server-sitemap.xml"),
     ("한국경제", "hankyung", "https://www.hankyung.com/industry/1215"),   # 유통산업
     ("한국경제", "hankyung", "https://www.hankyung.com/industry/1216"),   # F&B·뷰티패션
     ("패션인사이트", "fashioninsight", "https://www.fi.co.kr/main/list.asp?SectionStr=News&page=1"),
     ("패션인사이트", "fashioninsight", "https://www.fi.co.kr/main/list.asp?SectionStr=News&page=2"),
-    # 팝가(popga.co.kr)는 기사가 아니라 팝업 목록이라 별도로 추가 예정
+    # 팝가(popga.co.kr)는 기사가 아니라 팝업 목록이라 아래 '4. 팝가'에서 따로 수집한다
 ]
 
 # 1차 필터: 제목이나 요약에 하나라도 있으면 AI 선별을 건너뛰고 바로 본문 분류로 보낸다.
@@ -690,6 +691,219 @@ def open_sheet():
     return gc.open_by_key(SHEET_ID)
 
 
+# ---------------------------------------------------------------
+# 4. 팝가 (팝업 일정)
+# ---------------------------------------------------------------
+# 팝가(popga.co.kr)의 팝업 목록을 '팝업(팝가)' 탭에 쌓는다.
+# 팝가 웹사이트의 '팝업 찾기' 화면이 쓰는 목록 데이터를 같은 조건(팝업만, 전국, 전체 카테고리)으로 읽는다.
+# 기사와 달리 본문을 읽지 않고, 목록에 있는 제목·카테고리·주소·상세 위치·기간을 그대로 옮긴다.
+POPGA_TAB = "팝업(팝가)"
+# '팝업(팝가)' 탭 열 순서 (A~L). K(운영 일수)·L(상태)은 시트 수식이 계산하므로 코드는 A~J만 쓴다.
+POPGA_COLUMNS = ["팝업명", "브랜드", "카테고리(원본)", "패션 관련", "시설명", "층", "상권", "주소", "시작일", "종료일"]
+POPGA_SEARCH = "https://popga.co.kr/api/spots/search"
+POPGA_PAGE = "https://popga.co.kr/popup/{id}"
+# 운영 중·오픈 예정 목록은 매번 전부 읽는다 (보통 200~300곳, 한 쪽 100곳씩 3~4쪽)
+POPGA_MAX_PAGES = 10
+# 테스트·채우기용: 최근 N일 안에 끝난 팝업도 함께 읽는다. 0이면 읽지 않는다 (평소 실행)
+POPGA_BACKFILL_DAYS = int(os.environ.get("POPGA_BACKFILL_DAYS") or 0)
+# AI에 한 번에 보내는 팝업 수 (브랜드·상권 정리. 제목과 위치만 보내므로 크게 잡아도 된다)
+POPGA_AI_BATCH = 30
+
+# 팝가 대표 카테고리 → 우리 '패션 관련' 분류 (코드표 H열)
+POPGA_FASHION_MAP = {
+    "패션": "패션",
+    "뷰티": "뷰티",
+    "라이프스타일": "라이프스타일", "문구/아트": "라이프스타일",
+    "디지털/테크": "라이프스타일", "키즈/반려동물": "라이프스타일",
+}
+POPGA_FASHION_DEFAULT = "비패션"   # F&B, 애니/캐릭터, 엔터테인먼트, 연예인/셀럽, 기타
+
+POPGA_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일 임차 자문)의 리서치 보조다.
+아래 팝업스토어 목록의 각 팝업에 대해 브랜드와 상권을 정해 JSON 배열로만 답하라. 다른 말은 쓰지 마라.
+
+각 객체:
+- "idx": 입력 번호 그대로
+- "brands": 이 팝업을 여는 주인공 이름. 여러 개면 쉼표로 구분
+  · 브랜드 팝업이면 브랜드명, 캐릭터·IP 팝업이면 그 캐릭터·IP 이름(예: 치이카와, 산리오캐릭터즈), 아티스트 팝업이면 아티스트명
+  · 협업 팝업은 양쪽 모두 (예: "KFC X 어벤져스" → KFC, 어벤져스)
+  · 입점 장소(백화점·쇼핑몰·편집숍 이름), 운영 대행사, 이벤트 이름은 넣지 않는다
+  · 아래 '표준 브랜드명' 목록에 있으면 그 표기를 쓴다
+- "district": 아래 상권 목록 중 하나. 팝가 지역(시도/권역/동)과 상세 위치로 판단한다
+  · 서울인데 목록에 맞는 상권이 없으면 "기타 서울", 경기·인천은 "경기·인천", 부산·대구는 그대로, 그 밖의 지방은 "기타 지방"
+  · 헷갈리기 쉬운 예: 더현대 서울 → 여의도 / 타임스퀘어 → 영등포 / 코엑스·현대백화점 무역센터점 → 삼성·코엑스
+    롯데월드몰·롯데백화점 잠실점 → 잠실 / 신세계 강남점·고속터미널 → 기타 서울 / 롯데백화점 본점·신세계 본점 → 명동
+    성수동·서울숲·연무장길 → 성수 / 연남동 → 연남 / 동교동·서교동 → 홍대 / 합정동·상수동 → 합정·상수 / 창천동·대현동 → 신촌·이대
+    압구정로데오역 일대 → 압구정로데오 / 청담동 → 청담 / 도산공원·도산대로 → 도산 / 신사동 가로수길과 세로수길은 서로 다른 상권
+    한남동 → 한남 / 한강로·용리단길 → 용산(용리단길) / 익선동·종로3가 → 종로·익선 / 삼청동·소격동·화동 → 북촌·삼청
+    을지로6·7가·DDP → 동대문 / 화양동·자양동 건대입구 → 건대
+
+상권 목록:
+{districts}
+
+표준 브랜드명 (별칭 포함):
+{brands}
+
+팝업 목록:
+{items}
+"""
+
+
+def popga_get(params):
+    """팝가 목록 한 쪽을 읽는다. 실패하면 None."""
+    query = "&".join(f"{k}={v}" for k, v in params)
+    try:
+        resp = requests.get(f"{POPGA_SEARCH}?{query}",
+                            headers={"User-Agent": USER_AGENT, "Accept": "application/json"}, timeout=30)
+        resp.raise_for_status()
+        return resp.json()["data"]
+    except Exception as e:
+        print(f"[팝가 실패] {e}")
+        return None
+
+
+def popga_list(period_types, sort=None, stop=None):
+    """조건에 맞는 팝업을 쪽 단위로 모두 읽는다. stop(쪽 목록)이 True를 돌려주면 그 쪽에서 멈춘다."""
+    found = []
+    for page in range(POPGA_MAX_PAGES):
+        params = [("spotTypes%5B0%5D", "STORE")]
+        params += [(f"periodTypes%5B{i}%5D", p) for i, p in enumerate(period_types)]
+        params += [("size", "100"), ("page", str(page))]
+        if sort:
+            params.append(("sorts%5B0%5D.order", sort))
+        data = popga_get(params)
+        if not data:
+            return None if page == 0 else found
+        content = data.get("content") or []
+        found += content
+        total_pages = (data.get("page") or {}).get("totalPages", 1)
+        if page + 1 >= total_pages or not content or (stop and stop(content)):
+            break
+        time.sleep(1)  # 사이트에 부담을 주지 않도록 간격을 둔다
+    return found
+
+
+def popga_floor(detail):
+    """상세 위치에서 시설명과 층을 나눈다. 예: '더현대서울 5층 웨이브서울' → ('더현대서울', '5F')
+    '신세계백화점 센텀시티점 지하 2층 카카오프렌즈 매장' → ('신세계백화점 센텀시티점', 'B2')"""
+    detail = (detail or "").strip()
+    m = re.search(r"(지하\s*(\d+)\s*층|B\s*(\d+)\s*(?:층|F)?|(\d+)\s*층|(\d+)\s*F)\b", detail)
+    if not m:
+        return detail, ""
+    basement = m.group(2) or m.group(3)
+    floor = f"B{basement}" if basement else f"{m.group(4) or m.group(5)}F"
+    facility = detail[:m.start()].strip(" ,·-") or detail[m.end():].strip(" ,·-")
+    return facility, floor
+
+
+def popga_fashion(item):
+    primary = (item.get("primaryCategory") or {}).get("name")
+    if not primary and item.get("categories"):
+        primary = item["categories"][0].get("name")
+    return POPGA_FASHION_MAP.get(primary or "", POPGA_FASHION_DEFAULT)
+
+
+def popga_ai(items, districts, brand_text):
+    """AI(Flash Lite)로 브랜드와 상권을 정한다. 돌려주는 값: {팝가 번호: (브랜드, 상권)}"""
+    out = {}
+    if not items:
+        return out
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    screen_models, _ = pick_models(client)
+    for start in range(0, len(items), POPGA_AI_BATCH):
+        batch = items[start:start + POPGA_AI_BATCH]
+        lines = []
+        for i, it in enumerate(batch):
+            area = it.get("area") or {}
+            region = " / ".join(x for x in (area.get("region1Depth"), area.get("region2Depth"), area.get("region3Depth")) if x)
+            lines.append(f"[{i}] 제목: {it.get('title', '')} / 태그: {', '.join((it.get('tags') or [])[:8])}"
+                         f" / 지역: {region or '-'} / 주소: {it.get('address') or '-'} / 상세 위치: {it.get('addressDetail') or '-'}")
+        prompt = POPGA_PROMPT.format(districts=", ".join(districts), brands=brand_text or "(아직 없음)",
+                                     items="\n".join(lines))
+        data, _ = ask_ai(client, screen_models, prompt, "팝가 정리")
+        for d in data if isinstance(data, list) else []:
+            if isinstance(d, dict) and isinstance(d.get("idx"), int) and 0 <= d["idx"] < len(batch):
+                district = d.get("district") if d.get("district") in districts else ""
+                out[batch[d["idx"]]["id"]] = (str(d.get("brands") or "").strip(), district)
+        time.sleep(3)
+    return out
+
+
+def popga_row(it, brands, district):
+    facility, floor = popga_floor(it.get("addressDetail"))
+    return [
+        hyperlink(POPGA_PAGE.format(id=it["id"]), it.get("title", "")),
+        brands,
+        ", ".join(c.get("name", "") for c in it.get("categories") or []),
+        popga_fashion(it),
+        facility,
+        floor,
+        district,
+        it.get("address") or "",
+        it.get("openDate") or "",
+        it.get("closeDate") or "",   # '추후 공지'면 비어 있다 (상태 수식이 '운영중'으로 본다)
+    ]
+
+
+def run_popga(sh, districts, brand_text):
+    """팝가 팝업을 '팝업(팝가)' 탭에 쌓는다.
+    - 새 팝업은 아래에 추가하고, 이미 있는 팝업은 시작일·종료일이 바뀌었으면 고친다
+    - 실패해도 기사 수집은 계속되도록, 오류는 기록만 하고 넘어간다"""
+    try:
+        ws = sh.worksheet(POPGA_TAB)
+        items = popga_list(["IN_PROGRESS", "READY"])
+        if items is None:
+            print("[팝가] 목록을 읽지 못해 이번 실행은 건너뜁니다")
+            return
+        print(f"[팝가] 운영 중·오픈 예정 {len(items)}곳")
+        if POPGA_BACKFILL_DAYS:
+            cutoff = (datetime.now(KST).date() - timedelta(days=POPGA_BACKFILL_DAYS)).isoformat()
+            ended = popga_list(["ENDED"], sort="activated_at",
+                               stop=lambda page: not any((x.get("closeDate") or "") >= cutoff for x in page)) or []
+            ended = [x for x in ended if (x.get("closeDate") or "") >= cutoff]
+            print(f"[팝가] 최근 {POPGA_BACKFILL_DAYS}일 안에 끝난 팝업 {len(ended)}곳 추가")
+            items += ended
+
+        # 이미 시트에 있는 팝업: 팝업명 칸의 링크에서 팝가 번호를 꺼낸다
+        existing = ws.get_all_values(value_render_option="FORMULA")
+        row_of = {}
+        for r, row in enumerate(existing[1:], start=2):
+            url, _ = formula_title(row[0]) if row else ("", "")
+            m = re.search(r"/popup/(\d+)", url or "")
+            if m:
+                row_of[int(m.group(1))] = (r, row)
+
+        new_items, updates, seen = [], [], set()
+        for it in items:
+            if it["id"] in seen:
+                continue
+            seen.add(it["id"])
+            if it["id"] not in row_of:
+                new_items.append(it)
+                continue
+            r, row = row_of[it["id"]]
+            row = row + [""] * (len(POPGA_COLUMNS) - len(row))
+            start_col = POPGA_COLUMNS.index("시작일")
+            old = [sheet_date(row[start_col]) if row[start_col] else None,
+                   sheet_date(row[start_col + 1]) if row[start_col + 1] else None]
+            new = [it.get("openDate") or "", it.get("closeDate") or ""]
+            if [d.isoformat() if d else "" for d in old] != new:
+                updates.append({"range": f"I{r}:J{r}", "values": [new]})
+
+        ai = popga_ai(new_items, districts, brand_text)
+        rows = [popga_row(it, *ai.get(it["id"], ("", ""))) for it in new_items]
+        if rows:
+            start = len(existing) + 1
+            if start + len(rows) - 1 > ws.row_count:
+                ws.add_rows(start + len(rows) - 1 - ws.row_count + 100)
+            ws.update(values=rows, range_name=f"A{start}:J{start + len(rows) - 1}", value_input_option="USER_ENTERED")
+        if updates:
+            ws.batch_update(updates, value_input_option="USER_ENTERED")
+        missing = sum(1 for it in new_items if it["id"] not in ai)
+        print(f"[팝가 완료] 새 팝업 {len(rows)}곳 추가 (AI 정리 실패 {missing}곳은 브랜드·상권 빈칸), 날짜 변경 {len(updates)}곳")
+    except Exception as e:
+        print(f"[팝가 오류] {type(e).__name__}: {e} (기사 수집은 계속합니다)")
+
+
 def main():
     today = datetime.now(KST).date()
     since = today - timedelta(days=LOOKBACK_DAYS)
@@ -742,6 +956,12 @@ def main():
         f"- {r[0]}" + (f" (별칭: {r[2]})" if len(r) > 2 and r[2] else "")
         for r in brand_rows if r and r[0] and not r[0].startswith("예시")
     )
+
+    # 팝가 팝업 일정 (실패해도 기사 수집은 계속한다)
+    run_popga(sh, districts, brand_text)
+    if os.environ.get("POPGA_ONLY") == "예":
+        print("[팝가만 실행] 기사 수집은 건너뜁니다")
+        return
 
     # 수집: 아직 시트에 없고 기간 안에 있는 새 기사
     fresh = []
