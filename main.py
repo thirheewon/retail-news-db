@@ -694,18 +694,25 @@ def open_sheet():
 # ---------------------------------------------------------------
 # 4. 팝가 (팝업 일정)
 # ---------------------------------------------------------------
-# 팝가(popga.co.kr)의 팝업 목록을 '팝업(팝가)' 탭에 쌓는다.
-# 팝가 웹사이트의 '팝업 찾기' 화면이 쓰는 목록 데이터를 같은 조건(팝업만, 전국, 전체 카테고리)으로 읽는다.
-# 기사와 달리 본문을 읽지 않고, 목록에 있는 제목·카테고리·주소·상세 위치·기간을 그대로 옮긴다.
+# 팝가(popga.co.kr)의 팝업을 '팝업(팝가)' 탭에 쌓는다. 팝업만, 전국, 전체 카테고리.
+# 팝가의 목록 데이터 주소(/api/...)는 해외 서버(GitHub)에서 403으로 막혀 있어 쓰지 않는다 (12/2 확인).
+# 대신 누구나 볼 수 있는 공개 페이지만 읽는다:
+#   1) 검색엔진용 사이트맵(/sitemap/2.xml)에서 지난번 이후 새로 생긴 상세 페이지 번호를 찾고
+#   2) 새 번호의 상세 페이지(/popup/번호)를 열어 팝업(STORE)만 골라 제목·카테고리·주소·상세 위치·기간을 옮긴다
+#      (공연·전시도 같은 번호 체계라 열어 봐야 구분된다)
+# 마지막으로 확인한 번호는 '코드표' 탭의 POPGA_STATE_CELL에 적어 둔다.
 POPGA_TAB = "팝업(팝가)"
 # '팝업(팝가)' 탭 열 순서 (A~L). K(운영 일수)·L(상태)은 시트 수식이 계산하므로 코드는 A~J만 쓴다.
 POPGA_COLUMNS = ["팝업명", "브랜드", "카테고리(원본)", "패션 관련", "시설명", "층", "상권", "주소", "시작일", "종료일"]
-POPGA_SEARCH = "https://popga.co.kr/api/spots/search"
+POPGA_SITEMAP = "https://popga.co.kr/sitemap/2.xml"
 POPGA_PAGE = "https://popga.co.kr/popup/{id}"
-# 운영 중·오픈 예정 목록은 매번 전부 읽는다 (보통 200~300곳, 한 쪽 100곳씩 3~4쪽)
-POPGA_MAX_PAGES = 10
-# 테스트·채우기용: 최근 N일 안에 끝난 팝업도 함께 읽는다. 0이면 읽지 않는다 (평소 실행)
-POPGA_BACKFILL_DAYS = int(os.environ.get("POPGA_BACKFILL_DAYS") or 0)
+POPGA_STATE_CELL = "L2"
+POPGA_SEED_CELL = "L3"    # 코드표: 한 번만 채울 팝가 번호 목록(쉼표 구분). 다 넣으면 코드가 비운다           # 코드표 탭: 마지막으로 확인한 팝가 번호 (L1은 제목)
+POPGA_FIRST_SCAN = 300            # 마지막 번호 기록이 없을 때 처음 훑을 최신 번호 수
+POPGA_MAX_NEW = 600               # 한 번에 여는 새 번호 상한 (며칠 실행을 걸러도 따라잡을 정도)
+POPGA_MAX_REFRESH = 150           # 날짜 변경 확인으로 다시 여는 기존 팝업 수 상한
+POPGA_DELAY = 1                   # 상세 페이지 요청 사이 대기(초). 사이트에 부담을 주지 않도록
+POPGA_FILL_LIMIT = 600            # 한 번에 AI로 브랜드·상권을 채우는 빈 행 수 상한
 # AI에 한 번에 보내는 팝업 수 (브랜드·상권 정리. 제목과 위치만 보내므로 크게 잡아도 된다)
 POPGA_AI_BATCH = 30
 
@@ -748,38 +755,31 @@ POPGA_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리
 """
 
 
-def popga_get(params):
-    """팝가 목록 한 쪽을 읽는다. 실패하면 None."""
-    query = "&".join(f"{k}={v}" for k, v in params)
-    try:
-        resp = requests.get(f"{POPGA_SEARCH}?{query}",
-                            headers={"User-Agent": USER_AGENT, "Accept": "application/json"}, timeout=30)
-        resp.raise_for_status()
-        return resp.json()["data"]
-    except Exception as e:
-        print(f"[팝가 실패] {e}")
+NEXT_PUSH = re.compile(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)')
+
+
+def popga_detail(spot_id):
+    """팝가 상세 페이지를 열어 그 팝업의 데이터를 꺼낸다. 페이지에 데이터가 없으면 None.
+    상세 페이지 HTML 안에 화면을 그리는 데이터가 문자열로 들어 있어, 그 문자열을 이어 붙인 뒤 해당 번호의 객체를 읽는다."""
+    html = get_page(POPGA_PAGE.format(id=spot_id)).text
+    text = "".join(json.loads('"' + c + '"') for c in NEXT_PUSH.findall(html))
+    i = text.find('{"id":%d,"type":' % spot_id)
+    if i < 0:
         return None
+    obj, _ = json.JSONDecoder().raw_decode(text, i)
+    return obj
 
 
-def popga_list(period_types, sort=None, stop=None):
-    """조건에 맞는 팝업을 쪽 단위로 모두 읽는다. stop(쪽 목록)이 True를 돌려주면 그 쪽에서 멈춘다."""
-    found = []
-    for page in range(POPGA_MAX_PAGES):
-        params = [("spotTypes%5B0%5D", "STORE")]
-        params += [(f"periodTypes%5B{i}%5D", p) for i, p in enumerate(period_types)]
-        params += [("size", "100"), ("page", str(page))]
-        if sort:
-            params.append(("sorts%5B0%5D.order", sort))
-        data = popga_get(params)
-        if not data:
-            return None if page == 0 else found
-        content = data.get("content") or []
-        found += content
-        total_pages = (data.get("page") or {}).get("totalPages", 1)
-        if page + 1 >= total_pages or not content or (stop and stop(content)):
-            break
-        time.sleep(1)  # 사이트에 부담을 주지 않도록 간격을 둔다
-    return found
+def popga_new_ids(last_id):
+    """사이트맵에서 last_id보다 큰 팝가 번호를 작은 것부터 돌려준다."""
+    xml = get_page(POPGA_SITEMAP).text
+    ids = sorted({int(x) for x in re.findall(r"/popup/(\d+)</loc>", xml)})
+    if not ids:
+        raise RuntimeError("사이트맵에서 팝가 번호를 찾지 못함 (구조가 바뀌었을 수 있음)")
+    if last_id is None:
+        last_id = ids[-1] - POPGA_FIRST_SCAN
+    new = [i for i in ids if i > last_id]
+    return new[-POPGA_MAX_NEW:]
 
 
 def popga_floor(detail):
@@ -845,64 +845,114 @@ def popga_row(it, brands, district):
 
 
 def run_popga(sh, districts, brand_text):
-    """팝가 팝업을 '팝업(팝가)' 탭에 쌓는다.
-    - 새 팝업은 아래에 추가하고, 이미 있는 팝업은 시작일·종료일이 바뀌었으면 고친다
-    - 실패해도 기사 수집은 계속되도록, 오류는 기록만 하고 넘어간다"""
+    """팝가 팝업을 '팝업(팝가)' 탭에 쌓는다. 실패해도 기사 수집은 계속되도록, 오류는 기록만 하고 넘어간다.
+    1) 사이트맵의 새 번호를 열어 팝업이면 추가
+    2) 오픈 예정이거나 종료일이 비어 있는 기존 팝업은 다시 열어 날짜가 바뀌었으면 고침
+    3) 브랜드·상권이 비어 있는 행(처음 채운 행, AI가 실패했던 행)은 AI로 채움"""
     try:
         ws = sh.worksheet(POPGA_TAB)
-        items = popga_list(["IN_PROGRESS", "READY"])
-        if items is None:
-            print("[팝가] 목록을 읽지 못해 이번 실행은 건너뜁니다")
-            return
-        print(f"[팝가] 운영 중·오픈 예정 {len(items)}곳")
-        if POPGA_BACKFILL_DAYS:
-            cutoff = (datetime.now(KST).date() - timedelta(days=POPGA_BACKFILL_DAYS)).isoformat()
-            ended = popga_list(["ENDED"], sort="activated_at",
-                               stop=lambda page: not any((x.get("closeDate") or "") >= cutoff for x in page)) or []
-            ended = [x for x in ended if (x.get("closeDate") or "") >= cutoff]
-            print(f"[팝가] 최근 {POPGA_BACKFILL_DAYS}일 안에 끝난 팝업 {len(ended)}곳 추가")
-            items += ended
-
-        # 이미 시트에 있는 팝업: 팝업명 칸의 링크에서 팝가 번호를 꺼낸다
+        code_ws = sh.worksheet(CODE_TAB)
         existing = ws.get_all_values(value_render_option="FORMULA")
         row_of = {}
         for r, row in enumerate(existing[1:], start=2):
-            url, _ = formula_title(row[0]) if row else ("", "")
+            row = row + [""] * (len(POPGA_COLUMNS) - len(row))
+            url, title = formula_title(row[0])
             m = re.search(r"/popup/(\d+)", url or "")
             if m:
-                row_of[int(m.group(1))] = (r, row)
+                row_of[int(m.group(1))] = (r, row, title)
 
-        new_items, updates, seen = [], [], set()
-        for it in items:
-            if it["id"] in seen:
+        state = (code_ws.acell(POPGA_STATE_CELL).value or "").strip()
+        last_id = int(state) if state.isdigit() else (max(row_of) if row_of else None)
+
+        # 1) 새 번호
+        new_ids = [i for i in popga_new_ids(last_id) if i not in row_of]
+        print(f"[팝가] 새 번호 {len(new_ids)}개 확인 (마지막 확인 번호 {last_id})")
+        new_items, checked = [], last_id or 0
+        for spot_id in new_ids:
+            try:
+                d = popga_detail(spot_id)
+            except Exception as e:
+                print(f"[팝가 상세 실패] {spot_id}: {e}")
+                break   # 이 번호부터 다음 실행 때 다시 본다
+            checked = spot_id
+            if d and d.get("type") == "STORE":
+                new_items.append(d)
+            time.sleep(POPGA_DELAY)
+
+        # 1-2) 처음 채우기: 코드표 L3에 적어 둔 번호(현재 진행·오픈 예정·최근 종료 팝업)
+        seed_raw = (code_ws.acell(POPGA_SEED_CELL).value or "").strip()
+        seed_ids = [int(x) for x in re.findall(r"\d+", seed_raw)]
+        seed_ids = [i for i in dict.fromkeys(seed_ids) if i not in row_of and i not in new_ids]
+        seed_items, seed_left = [], []
+        if seed_ids:
+            print(f"[팝가] 처음 채우기 번호 {len(seed_ids)}개 확인 시작")
+        for spot_id in seed_ids:
+            try:
+                d = popga_detail(spot_id)
+            except Exception as e:
+                print(f"[팝가 상세 실패] {spot_id}: {e}")
+                seed_left.append(spot_id)
                 continue
-            seen.add(it["id"])
-            if it["id"] not in row_of:
-                new_items.append(it)
+            if d and d.get("type") == "STORE":
+                seed_items.append(d)
+            time.sleep(POPGA_DELAY)
+        seed_items.sort(key=lambda d: (d.get("openDate") or "", d["id"]))
+        new_items = seed_items + new_items
+
+        # 2) 날짜 변경 확인: 오픈 예정이거나 종료일이 비어 있는 팝업
+        today = datetime.now(KST).date()
+        start_col = POPGA_COLUMNS.index("시작일")
+        updates, refresh = [], []
+        for spot_id, (r, row, _) in row_of.items():
+            opened = sheet_date(row[start_col]) if row[start_col] else None
+            if (opened and opened > today) or not row[start_col + 1]:
+                refresh.append((spot_id, r, row))
+        for spot_id, r, row in refresh[:POPGA_MAX_REFRESH]:
+            try:
+                d = popga_detail(spot_id)
+            except Exception as e:
+                print(f"[팝가 상세 실패] {spot_id}: {e}")
                 continue
-            r, row = row_of[it["id"]]
-            row = row + [""] * (len(POPGA_COLUMNS) - len(row))
-            start_col = POPGA_COLUMNS.index("시작일")
-            old = [sheet_date(row[start_col]) if row[start_col] else None,
-                   sheet_date(row[start_col + 1]) if row[start_col + 1] else None]
-            new = [it.get("openDate") or "", it.get("closeDate") or ""]
-            if [d.isoformat() if d else "" for d in old] != new:
+            time.sleep(POPGA_DELAY)
+            if not d:
+                continue
+            old = [sheet_date(v).isoformat() if v else "" for v in row[start_col:start_col + 2]]
+            new = [d.get("openDate") or "", d.get("closeDate") or ""]
+            if old != new:
                 updates.append({"range": f"I{r}:J{r}", "values": [new]})
 
+        # 새 팝업 기록
         ai = popga_ai(new_items, districts, brand_text)
         rows = [popga_row(it, *ai.get(it["id"], ("", ""))) for it in new_items]
         if rows:
-            start = len(existing) + 1
-            if start + len(rows) - 1 > ws.row_count:
-                ws.add_rows(start + len(rows) - 1 - ws.row_count + 100)
-            ws.update(values=rows, range_name=f"A{start}:J{start + len(rows) - 1}", value_input_option="USER_ENTERED")
+            first = len(existing) + 1
+            if first + len(rows) - 1 > ws.row_count:
+                ws.add_rows(first + len(rows) - 1 - ws.row_count + 100)
+            ws.update(values=rows, range_name=f"A{first}:J{first + len(rows) - 1}", value_input_option="USER_ENTERED")
         if updates:
             ws.batch_update(updates, value_input_option="USER_ENTERED")
+        if checked:
+            code_ws.update(values=[[checked]], range_name=POPGA_STATE_CELL)
+        if seed_raw:
+            code_ws.update(values=[[", ".join(map(str, seed_left))]], range_name=POPGA_SEED_CELL)
+
+        # 3) 브랜드·상권이 빈 기존 행 채우기
+        blank = [(spot_id, r, row, title) for spot_id, (r, row, title) in row_of.items()
+                 if not row[POPGA_COLUMNS.index("브랜드")] and not row[POPGA_COLUMNS.index("상권")]]
+        fill_items = [{"id": spot_id, "title": title, "address": row[POPGA_COLUMNS.index("주소")],
+                       "addressDetail": " ".join(x for x in (row[POPGA_COLUMNS.index("시설명")], row[POPGA_COLUMNS.index("층")]) if x),
+                       "tags": []} for spot_id, r, row, title in blank[:POPGA_FILL_LIMIT]]
+        filled = popga_ai(fill_items, districts, brand_text) if fill_items else {}
+        fills = [{"range": f"B{r}", "values": [[filled[spot_id][0]]]} for spot_id, r, _, _ in blank if spot_id in filled]
+        fills += [{"range": f"G{r}", "values": [[filled[spot_id][1]]]} for spot_id, r, _, _ in blank if spot_id in filled]
+        if fills:
+            ws.batch_update(fills, value_input_option="USER_ENTERED")
+
         missing = sum(1 for it in new_items if it["id"] not in ai)
-        print(f"[팝가 완료] 새 팝업 {len(rows)}곳 추가 (AI 정리 실패 {missing}곳은 브랜드·상권 빈칸), 날짜 변경 {len(updates)}곳")
+        print(f"[팝가 완료] 새 팝업 {len(rows)}곳 추가 (AI 정리 실패 {missing}곳은 브랜드·상권 빈칸), "
+              f"날짜 변경 {len(updates)}곳, 빈 브랜드·상권 채움 {len(filled)}곳, 마지막 확인 번호 {checked}")
     except Exception as e:
         print(f"[팝가 오류] {type(e).__name__}: {e} (기사 수집은 계속합니다)")
-
 
 def main():
     today = datetime.now(KST).date()
