@@ -702,8 +702,13 @@ def open_sheet():
 #      (공연·전시도 같은 번호 체계라 열어 봐야 구분된다)
 # 마지막으로 확인한 번호는 '코드표' 탭의 POPGA_STATE_CELL에 적어 둔다.
 POPGA_TAB = "팝업(팝가)"
-# '팝업(팝가)' 탭 열 순서 (A~L). K(운영 일수)·L(상태)은 시트 수식이 계산하므로 코드는 A~J만 쓴다.
-POPGA_COLUMNS = ["팝업명", "브랜드", "카테고리(원본)", "패션 관련", "시설명", "층", "상권", "주소", "시작일", "종료일"]
+# '팝업(팝가)' 탭 열 순서 (A~M). L(운영 일수)·M(상태)은 시트 수식이 계산하므로 코드는 A~K만 쓴다.
+POPGA_COLUMNS = ["팝업명", "브랜드", "소개", "카테고리(원본)", "패션", "시설명", "층", "상권", "주소", "시작일", "종료일"]
+
+
+def popga_col(name):
+    """'팝업(팝가)' 탭에서 그 열의 문자 (예: '시작일' → 'J')"""
+    return chr(ord("A") + POPGA_COLUMNS.index(name))
 POPGA_SITEMAP = "https://popga.co.kr/sitemap/2.xml"
 POPGA_PAGE = "https://popga.co.kr/popup/{id}"
 POPGA_STATE_CELL = "L2"
@@ -711,20 +716,16 @@ POPGA_SEED_CELL = "L3"    # 코드표: 한 번만 채울 팝가 번호 목록(�
 POPGA_FIRST_SCAN = 300            # 마지막 번호 기록이 없을 때 처음 훑을 최신 번호 수
 POPGA_MAX_NEW = 600               # 한 번에 여는 새 번호 상한 (며칠 실행을 걸러도 따라잡을 정도)
 POPGA_MAX_REFRESH = 150           # 날짜 변경 확인으로 다시 여는 기존 팝업 수 상한
-POPGA_DELAY = 1                   # 상세 페이지 요청 사이 대기(초). 사이트에 부담을 주지 않도록
+POPGA_DELAY = 3                   # 상세 페이지 요청 사이 대기(초). 1초 간격으로는 80번쯤 뒤 429(요청 과다)가 났다 (12/2)
+POPGA_429_WAITS = [60, 120, 240]  # 429가 나면 이만큼(초) 쉬고 같은 번호를 다시 연다. 응답에 Retry-After가 더 길면 그만큼
+POPGA_SEED_MINUTES = 40           # 처음 채우기에 쓰는 최대 시간(분). 넘으면 남은 번호는 L3에 남겨 다음 실행 때
 POPGA_MAX_FAILS = 5               # 상세 페이지가 연속으로 이만큼 실패하면 접속이 막힌 것으로 보고 그 단계를 멈춘다
+POPGA_REFILL_MAX = 150           # 소개가 빈 기존 행을 상세 페이지를 다시 열어 채우는 한 실행당 상한
 POPGA_FILL_LIMIT = 600            # 한 번에 AI로 브랜드·상권을 채우는 빈 행 수 상한
 # AI에 한 번에 보내는 팝업 수 (브랜드·상권 정리. 제목과 위치만 보내므로 크게 잡아도 된다)
 POPGA_AI_BATCH = 30
 
-# 팝가 대표 카테고리 → 우리 '패션 관련' 분류 (코드표 H열)
-POPGA_FASHION_MAP = {
-    "패션": "패션",
-    "뷰티": "뷰티",
-    "라이프스타일": "라이프스타일", "문구/아트": "라이프스타일",
-    "디지털/테크": "라이프스타일", "키즈/반려동물": "라이프스타일",
-}
-POPGA_FASHION_DEFAULT = "비패션"   # F&B, 애니/캐릭터, 엔터테인먼트, 연예인/셀럽, 기타
+# '패션' 열: 팝가 카테고리(대표·세부 모두) 중 '패션'이 들어간 것이 있으면 O, 없으면 빈칸
 
 POPGA_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일 임차 자문)의 리서치 보조다.
 아래 팝업스토어 목록의 각 팝업에 대해 브랜드와 상권을 정해 JSON 배열로만 답하라. 다른 말은 쓰지 마라.
@@ -736,6 +737,22 @@ POPGA_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리
   · 협업 팝업은 양쪽 모두 (예: "KFC X 어벤져스" → KFC, 어벤져스)
   · 입점 장소(백화점·쇼핑몰·편집숍 이름), 운영 대행사, 이벤트 이름은 넣지 않는다
   · 아래 '표준 브랜드명' 목록에 있으면 그 표기를 쓴다
+  · 영문 브랜드명은 원문 표기 그대로 쓴다 (예: YUZY → YUZY. 한글로 옮기지 않는다)
+  · 도서전·전시·축제처럼 브랜드가 아닌 행사형 팝업은 주최 회사·브랜드가 제목·태그에 있으면 그 이름, 없으면 빈칸 ""
+- "facility": 입점 시설의 표준 이름. 입력의 '시설명'을 보고 같은 시설은 언제나 같은 표기로 쓴다
+  · 백화점·쇼핑몰은 "운영사 + 지점"까지만 쓰고 관·동 이름(유플렉스, U-PLEX, EAST, WEST, 리빙파크, 에비뉴엘, 쇼핑몰동 등)은 뺀다
+    예: AK PLAZA 홍대 / 홍대 AK플라자 / AK 플라자 홍대점 → AK플라자 홍대점
+        현대백화점 신촌점 유플렉스 / 현대백화점 신촌점 U-PLEX → 현대백화점 신촌점
+        신세계 강남 / 신세계 강남점 센트럴 → 신세계백화점 강남점, 롯데월드몰 에비뉴엘 → 롯데월드몰
+        용산아이파크 / 아이파크몰 리빙파크 → 용산 아이파크몰, 더현대서울 → 더현대 서울, 갤러리아 백화점 명품관 EAST → 갤러리아백화점 명품관
+  · 단독 건물·가두 매장·카페·공원 등은 입력 이름을 그대로 둔다 (오타·띄어쓰기만 고침)
+  · 입력 시설명이 비어 있으면 주소의 건물명(괄호 안)이 쇼핑몰·백화점일 때만 그 이름, 아니면 빈칸 ""
+- "summary": 시트만 보고 무슨 팝업인지 알 수 있게 쓰는 한 줄 (40자 안팎). "어떤 브랜드인지 / 이 팝업에서 하는 일" 형식
+  · 앞부분: 업종과 대표 상품(필요하면 타깃). 예: "스트리트 캐주얼 의류 브랜드", "비건 스킨케어 브랜드", "일본 애니메이션 IP"
+  · 뒷부분: 팝업 내용. 예: "겨울 신상품 판매·체험", "굿즈 판매 콜라보 카페", "브랜드 전시"
+  · 예: "20대 타깃 캐주얼 의류 브랜드 / FW 신상품 판매와 할인"
+  · 입력의 제목·태그·카테고리·소개글에 있는 내용과 네가 확실히 아는 사실만 쓴다. 모르는 브랜드의 타깃·가격대를 지어내지 않는다.
+    정보가 적으면 카테고리 수준으로만 쓴다 (예: "의류 브랜드 / 팝업스토어 판매")
 - "district": 아래 상권 목록 중 하나. 팝가 지역(시도/권역/동)과 상세 위치로 판단한다
   · 서울인데 목록에 맞는 상권이 없으면 "기타 서울", 경기·인천은 "경기·인천", 부산·대구는 그대로, 그 밖의 지방은 "기타 지방"
   · 헷갈리기 쉬운 예: 더현대 서울 → 여의도 / 타임스퀘어 → 영등포 / 코엑스·현대백화점 무역센터점 → 삼성·코엑스
@@ -744,6 +761,7 @@ POPGA_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리
     압구정로데오역 일대 → 압구정로데오 / 청담동 → 청담 / 도산공원·도산대로 → 도산 / 신사동 가로수길과 세로수길은 서로 다른 상권
     한남동 → 한남 / 한강로·용리단길 → 용산(용리단길) / 익선동·종로3가 → 종로·익선 / 삼청동·소격동·화동 → 북촌·삼청
     을지로6·7가·DDP → 동대문 / 화양동·자양동 건대입구 → 건대
+    논현동(언주로·학동로 일대)은 강남역이 아니다: 도산대로 변이면 도산, 그 밖은 기타 서울 / 강남역은 역삼동·서초동 강남역 주변만
 
 상권 목록:
 {districts}
@@ -762,13 +780,33 @@ NEXT_PUSH = re.compile(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)')
 def popga_detail(spot_id):
     """팝가 상세 페이지를 열어 그 팝업의 데이터를 꺼낸다. 페이지에 데이터가 없으면 None.
     상세 페이지 HTML 안에 화면을 그리는 데이터가 문자열로 들어 있어, 그 문자열을 이어 붙인 뒤 해당 번호의 객체를 읽는다."""
-    html = get_page(POPGA_PAGE.format(id=spot_id)).text
+    try:
+        html = get_page(POPGA_PAGE.format(id=spot_id)).text
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code in (404, 410):
+            return None   # 삭제된 페이지
+        raise
     text = "".join(json.loads('"' + c + '"') for c in NEXT_PUSH.findall(html))
     i = text.find('{"id":%d,"type":' % spot_id)
     if i < 0:
         return None
     obj, _ = json.JSONDecoder().raw_decode(text, i)
     return obj
+
+
+def popga_fetch(spot_id):
+    """popga_detail에 429(요청 과다) 대기·재시도를 더한 것. 쉬어도 계속 429면 오류를 그대로 올린다."""
+    for k in range(len(POPGA_429_WAITS) + 1):
+        try:
+            return popga_detail(spot_id)
+        except requests.HTTPError as e:
+            resp = e.response
+            if resp is None or resp.status_code != 429 or k == len(POPGA_429_WAITS):
+                raise
+            after = (resp.headers.get("Retry-After") or "").strip()
+            wait = max(POPGA_429_WAITS[k], int(after) if after.isdigit() else 0)
+            print(f"[팝가 대기] 요청 과다(429). {wait}초 쉬고 다시 시도: {spot_id}")
+            time.sleep(wait)
 
 
 def popga_new_ids(last_id):
@@ -807,6 +845,8 @@ def popga_floor(detail):
     floors, seps = [], []
     for k, m in enumerate(tokens):
         basement = m.group(1) or m.group(2)
+        if basement and len(basement) >= 3:
+            basement = basement[:-2]   # 'B101(호)' = 지하 1층 101호
         f = f"B{basement}" if basement else f"{m.group(3) or m.group(4)}F"
         if f in floors:
             continue
@@ -819,21 +859,52 @@ def popga_floor(detail):
     if not facility:
         rest = re.sub(r"^\s*\([^)]*\)", "", norm[tokens[-1].end():])   # '3층(301호)'의 괄호는 버림
         facility = re.sub(r"^\s*(및|,|/|~|·|-)+\s*", "", rest).strip(junk + ")")
+    if re.fullmatch(r"[A-Za-z]?\d+\s*호?", facility):
+        facility = ""   # '102호'처럼 호수만 남은 것은 시설명이 아니다
     return facility, floor
 
 
 def popga_fashion(item):
-    primary = (item.get("primaryCategory") or {}).get("name")
-    if not primary and item.get("categories"):
-        primary = item["categories"][0].get("name")
-    return POPGA_FASHION_MAP.get(primary or "", POPGA_FASHION_DEFAULT)
+    names = [(item.get("primaryCategory") or {}).get("name") or ""]
+    names += [c.get("name") or "" for c in item.get("categories") or []]
+    return "O" if any("패션" in n for n in names) else ""
+
+
+POPGA_TEXT_SKIP = {"title", "address", "addressDetail", "openDate", "closeDate", "tags", "categories",
+                   "primaryCategory", "area", "type", "id"}
+
+
+def popga_text(item, limit=300):
+    """상세 데이터에서 팝업 소개글을 찾는다. 소개글이 어느 키에 있는지 확인하지 못해,
+    알려진 칸을 뺀 글자 값 중 가장 긴 것(주소·링크 제외)을 소개글로 본다. HTML 태그는 지운다."""
+    best = ""
+
+    def walk(v, depth):
+        nonlocal best
+        if depth > 3:
+            return
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if k not in POPGA_TEXT_SKIP:
+                    walk(x, depth + 1)
+        elif isinstance(v, list):
+            for x in v[:20]:
+                walk(x, depth + 1)
+        elif isinstance(v, str) and not v.startswith(("http", "/", "$")):
+            t = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", v)).strip()
+            if len(t) > len(best):
+                best = t
+
+    walk(item, 0)
+    return best[:limit] if len(best) >= 20 else ""
 
 
 def popga_ai(items, districts, brand_text):
-    """AI(Flash Lite)로 브랜드와 상권을 정한다. 돌려주는 값: {팝가 번호: (브랜드, 상권)}"""
+    """AI(Flash Lite)로 브랜드·상권·표준 시설명·소개를 정한다. 돌려주는 값: {팝가 번호: (브랜드, 상권, 시설명, 소개)}"""
     out = {}
     if not items:
         return out
+    print(f"[팝가] 소개글 예시 ({items[0]['id']}): {popga_text(items[0])[:80] or '(찾지 못함)'}")
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     screen_models, _ = pick_models(client)
     for start in range(0, len(items), POPGA_AI_BATCH):
@@ -842,24 +913,32 @@ def popga_ai(items, districts, brand_text):
         for i, it in enumerate(batch):
             area = it.get("area") or {}
             region = " / ".join(x for x in (area.get("region1Depth"), area.get("region2Depth"), area.get("region3Depth")) if x)
+            facility = it["facility"] if "facility" in it else popga_floor(it.get("addressDetail"))[0]
             lines.append(f"[{i}] 제목: {it.get('title', '')} / 태그: {', '.join((it.get('tags') or [])[:8])}"
-                         f" / 지역: {region or '-'} / 주소: {it.get('address') or '-'} / 상세 위치: {it.get('addressDetail') or '-'}")
+                         f" / 지역: {region or '-'} / 주소: {it.get('address') or '-'} / 상세 위치: {it.get('addressDetail') or '-'}"
+                         f" / 시설명: {facility or '-'}"
+                         f" / 카테고리: {', '.join(c.get('name', '') for c in it.get('categories') or []) or '-'}"
+                         f" / 소개글: {popga_text(it) or '-'}")
         prompt = POPGA_PROMPT.format(districts=", ".join(districts), brands=brand_text or "(아직 없음)",
                                      items="\n".join(lines))
         data, _ = ask_ai(client, screen_models, prompt, "팝가 정리")
         for d in data if isinstance(data, list) else []:
             if isinstance(d, dict) and isinstance(d.get("idx"), int) and 0 <= d["idx"] < len(batch):
                 district = d.get("district") if d.get("district") in districts else ""
-                out[batch[d["idx"]]["id"]] = (str(d.get("brands") or "").strip(), district)
+                out[batch[d["idx"]]["id"]] = (str(d.get("brands") or "").strip(), district,
+                                              str(d.get("facility") or "").strip(),
+                                              str(d.get("summary") or "").strip())
         time.sleep(3)
     return out
 
 
-def popga_row(it, brands, district):
+def popga_row(it, brands, district, std_facility="", summary=""):
     facility, floor = popga_floor(it.get("addressDetail"))
+    facility = std_facility or facility   # AI가 표준 시설명을 못 정하면 규칙으로 나눈 이름
     return [
         hyperlink(POPGA_PAGE.format(id=it["id"]), it.get("title", "")),
         brands,
+        summary,
         ", ".join(c.get("name", "") for c in it.get("categories") or []),
         popga_fashion(it),
         facility,
@@ -902,7 +981,7 @@ def run_popga(sh, districts, brand_text):
         new_items, checked = [], last_id or 0
         for spot_id in new_ids:
             try:
-                d = popga_detail(spot_id)
+                d = popga_fetch(spot_id)
             except Exception as e:
                 print(f"[팝가 상세 실패] {spot_id}: {e}")
                 break   # 이 번호부터 다음 실행 때 다시 본다
@@ -918,15 +997,16 @@ def run_popga(sh, districts, brand_text):
         seed_items, seed_left = [], []
         if seed_ids:
             print(f"[팝가] 처음 채우기 번호 {len(seed_ids)}개 확인 시작")
-        fails = 0
+        fails, seed_start = 0, time.time()
         for n, spot_id in enumerate(seed_ids, 1):
-            if fails >= POPGA_MAX_FAILS:
+            if fails >= POPGA_MAX_FAILS or time.time() - seed_start > POPGA_SEED_MINUTES * 60:
                 seed_left.extend(seed_ids[n - 1:])
-                print(f"[팝가 오류] 상세 페이지 {fails}번 연속 실패. 접속이 막힌 것으로 보고 처음 채우기를 멈춤 "
-                      f"(남은 {len(seed_ids) - n + 1}개는 L3에 남겨 다음 실행 때 다시 시도)")
+                why = (f"상세 페이지 {fails}번 연속 실패. 접속이 막힌 것으로 보고" if fails >= POPGA_MAX_FAILS
+                       else f"{POPGA_SEED_MINUTES}분이 지나")
+                print(f"[팝가 오류] {why} 처음 채우기를 멈춤 (실패·미확인 {len(seed_left)}개는 L3에 남겨 다음 실행 때 다시 시도)")
                 break
             try:
-                d = popga_detail(spot_id)
+                d = popga_fetch(spot_id)
                 fails = 0
             except Exception as e:
                 fails += 1
@@ -955,7 +1035,7 @@ def run_popga(sh, districts, brand_text):
                 print(f"[팝가 오류] 상세 페이지 {fails}번 연속 실패. 날짜 변경 확인을 멈춤")
                 break
             try:
-                d = popga_detail(spot_id)
+                d = popga_fetch(spot_id)
                 fails = 0
             except Exception as e:
                 fails += 1
@@ -967,16 +1047,17 @@ def run_popga(sh, districts, brand_text):
             old = [sheet_date(v).isoformat() if v else "" for v in row[start_col:start_col + 2]]
             new = [d.get("openDate") or "", d.get("closeDate") or ""]
             if old != new:
-                updates.append({"range": f"I{r}:J{r}", "values": [new]})
+                updates.append({"range": f"{popga_col('시작일')}{r}:{popga_col('종료일')}{r}", "values": [new]})
 
         # 새 팝업 기록
         ai = popga_ai(new_items, districts, brand_text)
-        rows = [popga_row(it, *ai.get(it["id"], ("", ""))) for it in new_items]
+        rows = [popga_row(it, *ai.get(it["id"], ("", "", "", ""))) for it in new_items]
         if rows:
             first = len(existing) + 1
             if first + len(rows) - 1 > ws.row_count:
                 ws.add_rows(first + len(rows) - 1 - ws.row_count + 100)
-            ws.update(values=rows, range_name=f"A{first}:J{first + len(rows) - 1}", value_input_option="USER_ENTERED")
+            last = popga_col(POPGA_COLUMNS[-1])
+            ws.update(values=rows, range_name=f"A{first}:{last}{first + len(rows) - 1}", value_input_option="USER_ENTERED")
         if updates:
             ws.batch_update(updates, value_input_option="USER_ENTERED")
         if checked:
@@ -984,21 +1065,37 @@ def run_popga(sh, districts, brand_text):
         if seed_raw:
             code_ws.update(values=[[", ".join(map(str, seed_left))]], range_name=POPGA_SEED_CELL)
 
-        # 3) 브랜드·상권이 빈 기존 행 채우기
-        blank = [(spot_id, r, row, title) for spot_id, (r, row, title) in row_of.items()
-                 if not row[POPGA_COLUMNS.index("브랜드")] and not row[POPGA_COLUMNS.index("상권")]]
-        fill_items = [{"id": spot_id, "title": title, "address": row[POPGA_COLUMNS.index("주소")],
-                       "addressDetail": " ".join(x for x in (row[POPGA_COLUMNS.index("시설명")], row[POPGA_COLUMNS.index("층")]) if x),
-                       "tags": []} for spot_id, r, row, title in blank[:POPGA_FILL_LIMIT]]
-        filled = popga_ai(fill_items, districts, brand_text) if fill_items else {}
-        fills = [{"range": f"B{r}", "values": [[filled[spot_id][0]]]} for spot_id, r, _, _ in blank if spot_id in filled]
-        fills += [{"range": f"G{r}", "values": [[filled[spot_id][1]]]} for spot_id, r, _, _ in blank if spot_id in filled]
+        # 3) 소개가 빈 기존 행 다시 채우기 (처음 채운 뒤 AI가 실패한 행, 소개 열이 생기기 전에 들어간 행)
+        #    상세 페이지를 다시 열어 행 전체(A~K)를 새로 쓴다. 브랜드·상권·시설명도 최신 규칙으로 다시 정해진다
+        blank = [(spot_id, r) for spot_id, (r, row, _) in row_of.items()
+                 if not row[POPGA_COLUMNS.index("소개")]][:POPGA_REFILL_MAX]
+        refill_items, refill_row, fails = [], {}, 0
+        for spot_id, r in blank:
+            if fails >= POPGA_MAX_FAILS:
+                print(f"[팝가 오류] 상세 페이지 {fails}번 연속 실패. 기존 행 다시 채우기를 멈춤")
+                break
+            try:
+                d = popga_fetch(spot_id)
+                fails = 0
+            except Exception as e:
+                fails += 1
+                print(f"[팝가 상세 실패] {spot_id}: {e}")
+                continue
+            time.sleep(POPGA_DELAY)
+            if d:
+                refill_items.append(d)
+                refill_row[d["id"]] = r
+        filled = popga_ai(refill_items, districts, brand_text) if refill_items else {}
+        last = popga_col(POPGA_COLUMNS[-1])
+        fills = [{"range": f"A{refill_row[it['id']]}:{last}{refill_row[it['id']]}",
+                  "values": [popga_row(it, *filled[it["id"]])]}
+                 for it in refill_items if it["id"] in filled]
         if fills:
             ws.batch_update(fills, value_input_option="USER_ENTERED")
 
         missing = sum(1 for it in new_items if it["id"] not in ai)
         print(f"[팝가 완료] 새 팝업 {len(rows)}곳 추가 (AI 정리 실패 {missing}곳은 브랜드·상권 빈칸), "
-              f"날짜 변경 {len(updates)}곳, 빈 브랜드·상권 채움 {len(filled)}곳, 마지막 확인 번호 {checked}")
+              f"날짜 변경 {len(updates)}곳, 기존 행 다시 채움 {len(fills)}곳, 마지막 확인 번호 {checked}")
     except Exception as e:
         print(f"[팝가 오류] {type(e).__name__}: {e} (기사 수집은 계속합니다)")
 
