@@ -63,6 +63,9 @@ BODY_LIMIT = 8000
 
 KST = timezone(timedelta(hours=9))
 
+# 접속에 실패한 매체를 다시 시도하기 전 대기 시간(초)
+RECOLLECT_WAIT = 300
+
 # 수집 대상. (매체 이름, 읽는 방식, 주소)
 # 매체 이름은 시트 '코드표'의 매체 목록과 같게 쓴다.
 # 읽는 방식:
@@ -228,12 +231,13 @@ READERS = {
 
 
 def collect(media, kind, url):
-    """수집 대상 하나를 읽어 기사 목록을 돌려준다. 실패하면 빈 목록 (다른 매체는 계속 수집)."""
+    """수집 대상 하나를 읽어 기사 목록을 돌려준다.
+    접속에 실패하면 None을 돌려준다 (다른 매체는 계속 수집하고, 실패한 매체는 수집 끝에 다시 시도한다)."""
     try:
         items = READERS[kind](media, url)
     except Exception as e:
         print(f"[수집 실패] {media} ({url}): {e}")
-        return []
+        return None
     print(f"[수집] {media}: {len(items)}건" + ("" if kind == "rss" else f" ({kind})"))
     if not items:
         print(f"[수집 경고] {media}: 0건. 사이트 구조가 바뀌었을 수 있습니다 ({url})")
@@ -741,15 +745,37 @@ def main():
 
     # 수집: 아직 시트에 없고 기간 안에 있는 새 기사
     fresh = []
-    for media, kind, url in SOURCES:
-        for it in collect(media, kind, url):
+    failed = []
+
+    def add_fresh(items):
+        for it in items:
             if it["url"] in seen_urls:
                 continue
             if it["published"] and it["published"] < since:
                 continue
             seen_urls.add(it["url"])
             fresh.append(it)
+
+    for media, kind, url in SOURCES:
+        items = collect(media, kind, url)
+        if items is None:
+            failed.append((media, kind, url))
+        else:
+            add_fresh(items)
         time.sleep(2)  # 사이트에 부담을 주지 않도록 간격을 둔다
+
+    # 접속에 실패한 매체는 잠시 뒤 한 번 더 시도한다.
+    # 어패럴뉴스처럼 평소에는 열리는데 특정 시점에만 응답이 없는 사이트가 있어서다 (12/2 진단 결과)
+    if failed:
+        print(f"[재수집 대기] 접속 실패 {len(failed)}곳, {RECOLLECT_WAIT}초 뒤 다시 시도: " + ", ".join(m for m, _, _ in failed))
+        time.sleep(RECOLLECT_WAIT)
+        for media, kind, url in failed:
+            items = collect(media, kind, url)
+            if items is None:
+                print(f"[재수집 실패] {media}: 오늘 저녁 실행이나 다음 실행 때 다시 수집됩니다")
+            else:
+                add_fresh(items)
+            time.sleep(2)
     print(f"[새 기사] {len(fresh)}건")
     if not fresh:
         print("새 기사가 없습니다.")
