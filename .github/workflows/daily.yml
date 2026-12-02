@@ -3,6 +3,7 @@ name: daily-news
 on:
   schedule:
     - cron: "0 22 * * *"   # 매일 오전 7시(한국 시간). GitHub는 UTC 기준이라 22시로 적는다
+    - cron: "0 9 * * *"    # 매일 오후 6시(한국 시간). 아침에 접속 실패한 매체와 낮에 나온 기사를 보충한다
   workflow_dispatch:        # Actions 화면에서 직접 실행하는 버튼
 
 jobs:
