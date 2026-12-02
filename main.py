@@ -38,6 +38,11 @@ ARTICLE_TAB = "전체 기사"
 ARTICLE_COLUMNS = ["게재일", "매체", "제목", "그룹", "매장 변동", "브랜드", "운영사", "시설명", "상권", "입지 유형", "한 줄 요약"]
 TITLE_COL = ARTICLE_COLUMNS.index("제목")  # 중복 확인용 기사 링크가 들어 있는 열
 BRAND_TAB = "브랜드 마스터"
+# 1차 선별 제외·무관 판정·중복으로 시트에 넣지 않은 기사를 남기는 탭.
+# 여기 있는 링크는 다시 판단하지 않는다 (판단이 실행마다 뒤집히는 것을 막고 AI 사용량도 줄인다).
+# 잘못 빠진 기사가 있으면 이 탭에서 그 행을 지우면 다음 실행 때 다시 판단한다 (수집 기간 3일 안에서).
+EXCLUDE_TAB = "제외 기록"
+EXCLUDE_COLUMNS = ["게재일", "매체", "제목", "링크", "사유"]
 CODE_TAB = "코드표"
 
 # Gemini 모델 이름. 비워 두면 실행할 때 쓸 수 있는 Flash 모델을 자동으로 고른다.
@@ -79,26 +84,20 @@ SOURCES = [
     # 팝가(popga.co.kr)는 기사가 아니라 팝업 목록이라 별도로 추가 예정
 ]
 
-# 1차 필터: 제목이나 요약에 하나라도 있으면 AI 분류 대상으로 넘긴다.
+# 1차 필터: 제목이나 요약에 하나라도 있으면 AI 선별을 건너뛰고 바로 본문 분류로 보낸다.
+# 그래서 '매장 변화를 직접 뜻하는 표현'만 둔다. 넓은 단어(매장, 공간, 확장, 미국 등)는 넣지 않는다.
+# 여기 없는 기사도 버려지지 않고 AI가 제목·요약을 보고 다시 고른다.
 KEYWORDS = [
-    # 개점·출점·이전
-    "출점", "오픈", "개점", "입점", "1호점", "플래그십", "단독매장", "매장", "점포", "스토어", "둥지", "문 열", "이전",
+    # 개점·출점
+    "출점", "개점", "입점", "1호점", "플래그십", "신규 매장", "문 열", "둥지",
     # 폐점·퇴점
-    "폐점", "퇴점", "철수", "영업 종료", "영업종료", "계약 만료", "문 닫", "휴업",
+    "폐점", "퇴점", "철수", "영업 종료", "영업종료", "문 닫", "휴점",
     # 팝업
     "팝업",
-    # 매장차별화 전략
-    "리뉴얼", "재단장", "콘셉트", "컨셉", "체험형", "디지털 매장", "공간",
-    # 시설 MD 개편
-    "MD", "테넌트", "확장",
+    # 매장·시설 공간 변화
+    "리뉴얼", "재단장", "새단장", "MD 개편",
     # 국내·해외 진출
-    "국내 진출", "한국 진출", "직진출", "상륙", "해외 진출", "글로벌", "현지", "일본", "중국", "미국", "동남아",
-    # 유통 시설
-    "백화점", "쇼핑몰", "아울렛", "스타필드", "더현대", "롯데월드몰", "타임스퀘어", "아이파크몰", "편의점", "마트",
-    # 상권
-    "상권", "명동", "을지로", "익선", "북촌", "서촌", "동대문", "도산", "압구정", "청담", "가로수길", "세로수길",
-    "강남역", "코엑스", "잠실", "한남", "이태원", "용산", "홍대", "연남", "망원", "합정", "신촌", "성수", "건대",
-    "여의도", "영등포", "문래",
+    "국내 진출", "한국 진출", "직진출", "상륙", "해외 진출",
 ]
 
 USER_AGENT = "Mozilla/5.0 (retail-news-db; personal research bot)"
@@ -110,7 +109,15 @@ USER_AGENT = "Mozilla/5.0 (retail-news-db; personal research bot)"
 def get_page(url):
     """페이지를 받아 온다. 응답 헤더에 한글 인코딩이 없으면(패션인사이트 EUC-KR 등)
     HTML 안의 charset 표시를 읽고, 그것도 없으면 내용으로 추정한다."""
-    resp = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=20)
+    for attempt in range(2):
+        try:
+            resp = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=20 if attempt == 0 else 45)
+            break
+        except (requests.ConnectionError, requests.Timeout) as e:
+            if attempt == 1:
+                raise
+            print(f"[재시도] 접속 실패, 10초 뒤 더 긴 대기 시간으로 다시 시도: {url} ({type(e).__name__})")
+            time.sleep(10)
     resp.raise_for_status()
     if "charset" not in (resp.headers.get("content-type") or "").lower():
         m = re.search(rb'charset=["\']?([\w-]+)', resp.content[:3000], re.I)
@@ -296,6 +303,8 @@ SCREEN_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, �
 - 연예인 화보·스타일링처럼 브랜드 사업과 무관한 패션 콘텐츠
 - 임원 인사·승진·선임, 명예학위·수상·표창, 사회공헌·기부·환경 활동, 창립 기념행사처럼
   매장이나 사업 내용의 변화가 없는 기업 소식
+- 식품·음료·주류 제조사의 제품 출시·가격 인상·제품 수상, 식재료 물가 (매장·유통 채널 이야기가 없는 것)
+- 해킹·보안 사고, 공장·생산 설비 증설, 창업자 발언 논란·주가 변동
 
 각 기사는 번호, 제목, 짧은 요약으로 주어진다.
 포함할 기사의 번호만 JSON 배열로 답하라. 예: [0, 2, 5]
@@ -312,8 +321,12 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 - "idx": 입력의 번호 그대로
 - "relevant": 패션·뷰티·라이프스타일·유통·외식 등 리테일 업계의 브랜드·매장·유통 사업에 관한 기사면 true.
   리테일 업계 기사라도 아래는 false (시트에 남기지 않는다):
-  임원 인사·승진·선임 명단, 명예학위·수상·표창, 사회공헌·기부·환경 활동, 창립 기념행사.
-  단, 같은 기사 본문에 사업 철수·매장 전략 변경·법인 분리 같은 사업 변화가 함께 나오면 true
+  임원 인사·승진·선임 명단, 명예학위·수상·표창, 사회공헌·기부·환경 활동, 창립 기념행사,
+  제품이 어워즈에서 상을 받았다는 소식과 그 기념 기획세트,
+  식품·음료·주류 제조사의 제품 출시·가격 인상·제품 수상, 식재료 물가,
+  해킹·보안 사고, 공장·생산 설비 증설, 창업자·경영진 발언 논란, 주가 변동.
+  단, 같은 기사 본문에 매장 출점·폐점, 매장 전략 변경, 사업 철수·법인 분리 같은 변화가 함께 나오면 true.
+  외식·F&B 브랜드가 매장을 열거나 매장 운영 방식을 바꾸는 기사는 true
 - "group": 기사의 핵심 주제에 가장 맞는 그룹 하나
 - "store_change": 기사에서 매장이 실제로 생기거나 없어졌는지. 아래 '매장 변동 목록' 중 하나
 - "brands": 기사의 주인공인 브랜드명 (여러 개면 쉼표로 구분, 없으면 "")
@@ -323,13 +336,21 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 - "district": 아래 '상권 목록' 중 하나. 본문에 위치가 없거나 여러 지역을 나열하면 ""
 - "location_type": 아래 '입지 유형 목록' 중 하나. 본문에 없으면 ""
 - "summary": 한국어 한 문장, 80자 이내. 누가, 어디서, 무엇을 했는지. 기사 문장을 그대로 베끼지 말고 직접 쓸 것
+- "duplicate_of": 이 기사가 이미 나온 소식과 같은 사건을 다루면 그 번호, 아니면 ""
+  · 아래 '최근 기사 목록'에 있는 소식이면 그 번호 (예: "R12")
+  · 이번 기사 목록의 앞 번호 기사와 같은 소식이면 그 번호 (예: "0")
+  같은 사건이란 같은 브랜드·시설의 같은 매장 개점, 같은 팝업, 같은 발표(실적·인수·법인 분리 등), 같은 행사를 말한다.
+  매체·제목·표현이 달라도 내용이 같은 사건이면 중복이다.
+  같은 회사·같은 주제라도 사건이 다르면 중복이 아니다 (예: 홈플러스 휴업 소식과 홈플러스 점포 재개발 계획).
+  애매하면 ""로 둔다
 
 그룹 정의 (이 이름만 사용):
 - 개점·출점: 브랜드가 새 매장을 열거나 입점하는 것이 기사의 핵심
 - 폐점·퇴점: 브랜드가 매장을 닫거나 철수하는 것이 기사의 핵심. 시설의 휴업·폐점도 포함
 - 팝업: 기간이 정해진 팝업스토어
 - 매장차별화 전략: 매장을 어떻게 만들고 운영하는지에 대한 전략. 매장 포맷·콘셉트, 공간 구성, 체험 요소, 디지털 설비(ESL, 사이니지 등), 문화·전시 공간 접목 등. 신규 매장이든 리뉴얼이든 이 내용이 핵심이면 여기
-- 시설 MD 개편: 쇼핑몰·백화점·아울렛 등 시설이 층이나 구역을 리뉴얼하거나 테넌트 구성을 바꿈. 주체는 시설
+- 시설 MD 개편: 쇼핑몰·백화점·아울렛 등 시설이 층이나 구역을 리뉴얼하거나 테넌트 구성을 바꿈. 주체는 시설 운영사
+  (매장차별화 전략은 주체가 브랜드, 시설 MD 개편은 주체가 시설. 백화점·몰이 자기 시설의 층·구역·외관·랜드마크를 바꾸면 시설 MD 개편)
 - 국내 진출: 해외 브랜드가 한국에 처음 들어오거나, 한국 법인을 세워 직진출로 전환하거나, 국내 유통 계약을 맺음
 - 해외 진출: 한국 브랜드가 해외에 매장·팝업을 열거나, 해외 유통 채널에 입점하거나, 해외 법인·파트너 계약을 맺음
 - 실적·경영: 매출, 실적, 투자, 인수합병, 법인 분리·사업부 통폐합 같은 사업 구조 변화. 임원 인사 자체는 해당하지 않는다
@@ -348,6 +369,7 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 - 기존 매장에서 신제품·협업 상품을 발매하거나 행사를 여는 것
 - 온라인몰·앱 오픈, 온라인 기획전
 - "오프라인 매장 확대"처럼 구체적인 새 매장이 본문에 없는 일반적 언급
+- 연간 성과 정리·인터뷰처럼 지난 기간에 연 매장들을 돌아보는 기사 (기사 시점의 새 매장 소식이 아니면)
 
 판단 예시:
 - 기존 매장 모델을 백화점에 확대 입점했는데 본문 핵심이 ESL·디지털 사이니지·조명 거울 같은 설비 도입 → group=매장차별화 전략, store_change=출점
@@ -357,6 +379,8 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 - 글로벌 브랜드가 다른 브랜드와 협업 컬렉션을 온·오프라인 매장에서 출시 → group=신제품·마케팅, store_change=없음
 - 국내 브랜드가 도쿄에 팝업을 염 → group=해외 진출, store_change=없음, district=해외
 - 대형마트 체인의 다수 점포가 영업 중단 → group=폐점·퇴점 또는 실적·경영, store_change=폐점, district="" (여러 지역)
+- 패션 플랫폼의 분기 실적 기사인데 본문에 "오프라인 매장 확대"만 있고 특정 매장이 없음 → group=실적·경영, store_change=없음
+- 백화점이 본점 외벽에 미디어파사드를 설치하고 랜드마크로 꾸밈 → group=시설 MD 개편, store_change=없음
 
 브랜드 규칙:
 - 매장을 내거나 상품을 파는 패션·뷰티·라이프스타일·외식·유통 브랜드만 적는다
@@ -398,6 +422,9 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 사용 가능한 그룹 이름:
 {groups}
 
+최근 기사 목록 (이미 시트에 있는 기사. duplicate_of 판단에만 쓴다):
+{recent}
+
 기사:
 {articles}
 """
@@ -413,7 +440,8 @@ BUSY_LIMIT = 3
 BUSY_WAIT = 60
 
 # 정식 모델 이름만 쓴다. omni·preview·image 같은 변형은 무료 한도가 없거나 용도가 달라 제외
-FLASH_NAME = re.compile(r"^gemini-(\d+(?:\.\d+)?)-flash$")
+# 'Gemini 3 Flash'처럼 API 이름에 -preview가 붙은 Flash도 후보에 넣되, 정식 모델 뒤에 둔다
+FLASH_NAME = re.compile(r"^gemini-(\d+(?:\.\d+)?)-flash(-preview)?$")
 LITE_NAME = re.compile(r"^gemini-(\d+(?:\.\d+)?)-flash-lite$")
 
 
@@ -423,18 +451,21 @@ def pick_models(client):
     - 분류용: Flash만 (Lite는 분류 규칙을 잘 지키지 못해 쓰지 않는다)"""
     if GEMINI_MODEL:
         return [GEMINI_MODEL], [GEMINI_MODEL]
-    lite, full = [], []
+    lite, full, seen = [], [], []
     for m in client.models.list():
         name = m.name.replace("models/", "")
         actions = getattr(m, "supported_actions", None) or []
+        if "flash" in name:
+            seen.append(name)
         if actions and "generateContent" not in actions:
             continue
         if (v := FLASH_NAME.match(name)):
-            full.append((float(v[1]), name))
+            full.append(((v[2] is None, float(v[1])), name))
         elif (v := LITE_NAME.match(name)):
             lite.append((float(v[1]), name))
     lite = [n for _, n in sorted(lite, reverse=True)]
     full = [n for _, n in sorted(full, reverse=True)]
+    print(f"[모델 목록] 이 키로 보이는 Flash 계열 전체: {sorted(seen)}")
     print(f"[모델 후보] 선별용 {(lite + full)[:4]} / 분류용 {full}")
     return lite + full, full
 
@@ -461,8 +492,13 @@ def try_model(client, model, prompt, label):
                 # 어떤 한도에 걸렸는지 알 수 있도록 429는 메시지 전체를 남긴다
                 print(f"[AI 오류] {label} {model} {attempt + 1}회차 (한도 초과): {msg}")
                 if "PerDay" in msg or "limit: 0" in msg or attempt == 1:
-                    EXHAUSTED.add(model)
-                    print(f"[한도 소진] {model}: 이번 실행에서는 더 쓰지 않음")
+                    # 3.7 Flash가 3.8 Flash의 별칭인 것처럼, 부른 이름과 한도가 걸린 모델이 다를 수 있다.
+                    # 메시지에 적힌 모델도 함께 빼서 한도가 끝난 모델에 헛요청을 보내지 않는다.
+                    named = set(re.findall(r"model[\"':\s]+(gemini-[\w.\-]+)", msg))
+                    for m in {model} | named:
+                        if m not in EXHAUSTED:
+                            EXHAUSTED.add(m)
+                            print(f"[한도 소진] {m}: 이번 실행에서는 더 쓰지 않음")
                     return None, "other"
                 wait = retry_seconds(msg)
                 print(f"[대기] 분당 한도로 보고 {wait}초 기다린 뒤 다시 시도")
@@ -521,7 +557,7 @@ def screen(client, models, items):
     return keep
 
 
-def classify(client, models, items, groups, brand_text, districts, loc_types, changes):
+def classify(client, models, items, groups, brand_text, districts, loc_types, changes, recent):
     """2단계: 본문을 읽고 그룹·매장 변동·브랜드·장소·요약을 채운다."""
     lines = []
     for i, it in enumerate(items):
@@ -534,6 +570,7 @@ def classify(client, models, items, groups, brand_text, districts, loc_types, ch
         changes=", ".join(changes),
         brands=brand_text or "(아직 없음)",
         articles="\n\n".join(lines),
+        recent="\n".join(recent) or "(없음)",
     )
     data, model = ask_ai(client, models, prompt, "AI 분류")
     if not isinstance(data, list):
@@ -579,6 +616,35 @@ def fix_rules(group, change, district, loc_type):
     return change, loc_type
 
 
+def sheet_date(value):
+    """시트에서 읽은 게재일. '2026-12-01' 문자열이나 날짜 일련번호(46357 등) 모두 받는다."""
+    s = str(value).strip()
+    if re.fullmatch(r"\d+(\.\d+)?", s):
+        return (datetime(1899, 12, 30) + timedelta(days=float(s))).date()
+    return to_kst_date(s)
+
+
+def formula_title(cell):
+    """=HYPERLINK("주소", "제목") 수식에서 (주소, 제목)을 꺼낸다."""
+    m = re.match(r'=HYPERLINK\("([^"]+)",\s*"((?:[^"]|"")*)"\)', str(cell))
+    return (m[1], m[2].replace('""', '"')) if m else (None, str(cell))
+
+
+def recent_line(label, date, title, brands, summary):
+    """중복 판단용 '최근 기사 목록'의 한 줄."""
+    return f"{label} | {date} | {title} | 브랜드: {brands or '-'} | {summary[:70]}"
+
+
+def exclude_sheet(sh):
+    """'제외 기록' 탭을 열고, 없으면 만든다."""
+    try:
+        return sh.worksheet(EXCLUDE_TAB)
+    except gspread.WorksheetNotFound:
+        ws = sh.add_worksheet(title=EXCLUDE_TAB, rows=2000, cols=len(EXCLUDE_COLUMNS))
+        ws.append_row(EXCLUDE_COLUMNS)
+        return ws
+
+
 def open_sheet():
     creds = json.loads(os.environ["GCP_SA_KEY"])
     gc = gspread.service_account_from_dict(creds)
@@ -595,11 +661,31 @@ def main():
     # 제목 칸에 =HYPERLINK("주소", "제목") 형태로 링크가 들어 있으므로, 수식 그대로 읽어 주소를 꺼낸다
     existing = art_ws.get_all_values(value_render_option="FORMULA")
     seen_urls = set()
+    recent = []  # 중복 판단용: 수집 기간 안에 시트에 들어간 기사
+    col = {name: i for i, name in enumerate(ARTICLE_COLUMNS)}
     for row in existing[1:]:
-        if len(row) > TITLE_COL:
-            m = re.match(r'=HYPERLINK\("([^"]+)"', str(row[TITLE_COL]))
-            if m:
-                seen_urls.add(m[1])
+        if len(row) <= TITLE_COL:
+            continue
+        url, title = formula_title(row[TITLE_COL])
+        if url:
+            seen_urls.add(url)
+        row = row + [""] * (len(ARTICLE_COLUMNS) - len(row))
+        date = sheet_date(row[col["게재일"]]) if row[col["게재일"]] else None
+        if date and date >= since - timedelta(days=1):
+            recent.append((date, title, row[col["브랜드"]], row[col["한 줄 요약"]]))
+    recent.sort(key=lambda r: r[0], reverse=True)
+    recent = [recent_line(f"R{n}", d.isoformat(), t, b, s) for n, (d, t, b, s) in enumerate(recent[:300], 1)]
+
+    # 제외 기록에 있는 기사도 다시 판단하지 않는다
+    ex_ws = exclude_sheet(sh)
+    seen_urls |= {u for u in ex_ws.col_values(EXCLUDE_COLUMNS.index("링크") + 1)[1:] if u}
+    excluded = []  # 이번 실행에서 제외한 기사 (마지막에 '제외 기록'에 남긴다)
+
+    def exclude(it, reason):
+        excluded.append([
+            it["published"].isoformat() if it["published"] else "",
+            it["media"], it["title"], it["url"], reason,
+        ])
 
     code_ws = sh.worksheet(CODE_TAB)
     code_header = code_ws.row_values(1)
@@ -648,8 +734,11 @@ def main():
     print(f"[1차 선별] 키워드 통과 {len(hits)}건, AI 추가 통과 {len(picked)}건, 제외 {len(dropped)}건")
     for it in dropped:
         print(f"  - 제외: [{it['media']}] {it['title']}")
+        exclude(it, "1차 선별 제외")
     if not candidates:
         print("선별된 기사가 없습니다.")
+        if excluded:
+            ex_ws.append_rows(excluded, value_input_option="USER_ENTERED")
         return
 
     # 본문 읽기 (필터를 통과한 기사만)
@@ -663,13 +752,15 @@ def main():
     rows = []
     skipped = 0
     irrelevant = []
+    duplicates = []
     for start in range(0, len(candidates), BATCH_SIZE):
         batch = candidates[start:start + BATCH_SIZE]
         if all(m in EXHAUSTED for m in classify_models):
             # 분류용 Flash가 모두 일일 한도에 걸림. Lite로 넘어가지 않고 남은 기사는 다음 실행으로 미룬다
             skipped += len(batch)
             continue
-        result, used = classify(client, classify_models, batch, groups, brand_text, districts, loc_types, changes)
+        result, used = classify(client, classify_models, batch, groups, brand_text, districts, loc_types, changes, recent)
+        accepted = set()  # 이 묶음에서 시트에 넣기로 한 기사 번호 (묶음 안 중복 판단용)
         for i, it in enumerate(batch):
             r = result.get(i)
             if r is None:
@@ -678,6 +769,18 @@ def main():
                 continue
             if not r.get("relevant", True):
                 irrelevant.append(it)
+                exclude(it, "무관 판정")
+                continue
+            dup = str(r.get("duplicate_of") or "").strip()
+            original = None
+            if re.fullmatch(r"R\d+", dup) and int(dup[1:]) <= len(recent):
+                original = recent[int(dup[1:]) - 1].split(" | ")[2]
+            elif dup.isdigit() and int(dup) < i and int(dup) in accepted:
+                original = batch[int(dup)]["title"]
+            if original:
+                # 같은 소식이 이미 시트에 있으면 건너뛴다 (A안: 처음 들어온 기사만 남긴다)
+                duplicates.append((it, original))
+                exclude(it, f"중복: {original}")
                 continue
             group = r.get("group") if r.get("group") in groups else "기타"
             change = r.get("store_change") if r.get("store_change") in changes else "없음"
@@ -702,13 +805,21 @@ def main():
                 loc_type,
                 r.get("summary", ""),
             ])
+            accepted.add(i)
+            # 다음 묶음이 이 기사와의 중복도 알아볼 수 있게 최근 목록에 더한다
+            recent.append(recent_line(f"R{len(recent) + 1}", rows[-1][0], it["title"], brands, r.get("summary", "")))
         time.sleep(CLASSIFY_INTERVAL)
 
     for it in irrelevant:
         print(f"  - 무관 판정(시트 제외): [{it['media']}] {it['title']}")
+    for it, original in duplicates:
+        print(f"  - 중복(시트 제외): [{it['media']}] {it['title']}  ← 이미 있음: {original}")
     if rows:
         art_ws.append_rows(rows, value_input_option="USER_ENTERED", table_range="A1")
-    print(f"[완료] 시트에 {len(rows)}건 추가, 무관 판정 {len(irrelevant)}건, 보류 {skipped}건 (보류는 다음 실행 때 다시 분류)")
+    if excluded:
+        ex_ws.append_rows(excluded, value_input_option="USER_ENTERED")
+    print(f"[완료] 시트에 {len(rows)}건 추가, 무관 판정 {len(irrelevant)}건, 중복 {len(duplicates)}건, "
+          f"보류 {skipped}건 (보류는 다음 실행 때 다시 분류, 제외한 기사는 '{EXCLUDE_TAB}' 탭에 기록)")
     if candidates and not rows and skipped:
         raise SystemExit("[실패] AI 분류가 모두 실패했습니다. 위 [AI 오류]·[한도 소진] 로그를 확인하세요.")
 
