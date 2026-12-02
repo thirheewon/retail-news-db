@@ -1,0 +1,59 @@
+name: diagnose-apparelnews
+
+# 어패럴뉴스가 GitHub 서버에서 왜 안 열리는지 원인을 가려내는 진단용 실행.
+# 시트와 Gemini는 건드리지 않는다. Actions 화면에서 직접 실행 버튼으로만 돌린다.
+on:
+  workflow_dispatch:
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 이 서버의 위치와 IP
+        run: |
+          curl -s -m 15 https://ipinfo.io/json || true
+          echo
+
+      - name: 도메인 주소 조회 (IPv4/IPv6)
+        run: |
+          for h in www.apparelnews.co.kr apparelnews.co.kr; do
+            echo "== $h"; dig +short A $h; dig +short AAAA $h
+          done
+
+      - name: 주소 형태 x 접속 프로그램 이름 조합별 접속 시험
+        run: |
+          BOT="Mozilla/5.0 (retail-news-db; personal research bot)"
+          BROWSER="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+          for url in \
+            https://www.apparelnews.co.kr/news_sitemap.xml \
+            http://www.apparelnews.co.kr/news_sitemap.xml \
+            https://apparelnews.co.kr/news_sitemap.xml \
+            https://www.apparelnews.co.kr/robots.txt ; do
+            for ua in "$BOT" "$BROWSER"; do
+              echo "== $url"
+              echo "   UA: ${ua:0:40}"
+              curl -s -o /dev/null -m 30 -A "$ua" \
+                -w "   결과: HTTP %{http_code} | 주소조회 %{time_namelookup}s | 연결 %{time_connect}s | 보안연결 %{time_appconnect}s | 전체 %{time_total}s | 상대 IP %{remote_ip}\n" \
+                "$url" || echo "   실패 (curl 종료 코드 $?)"
+            done
+          done
+
+      - name: 비교용 다른 매체 (정상 수집되는 곳)
+        run: |
+          curl -s -o /dev/null -m 30 -w "한국섬유신문: HTTP %{http_code} | 전체 %{time_total}s\n" https://www.ktnews.com/rss/allArticle.xml || true
+          curl -s -o /dev/null -m 30 -w "패션비즈: HTTP %{http_code} | 전체 %{time_total}s\n" https://fashionbiz.co.kr/server-sitemap.xml || true
+
+      - name: Python requests로 같은 시험 (main.py와 같은 방식)
+        run: |
+          pip install -q requests
+          python - <<'EOF'
+          import requests, time
+          for ua in ["Mozilla/5.0 (retail-news-db; personal research bot)",
+                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"]:
+              t = time.time()
+              try:
+                  r = requests.get("https://www.apparelnews.co.kr/news_sitemap.xml", headers={"User-Agent": ua}, timeout=30)
+                  print(f"[{ua[:30]}] HTTP {r.status_code}, {len(r.content)} bytes, {time.time()-t:.1f}s")
+              except Exception as e:
+                  print(f"[{ua[:30]}] 실패: {type(e).__name__}: {e} ({time.time()-t:.1f}s)")
+          EOF
