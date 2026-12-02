@@ -5,6 +5,16 @@ on:
     - cron: "0 22 * * *"   # 매일 오전 7시(한국 시간). GitHub는 UTC 기준이라 22시로 적는다
     - cron: "0 9 * * *"    # 매일 오후 6시(한국 시간). 아침에 접속 실패한 매체와 낮에 나온 기사를 보충한다
   workflow_dispatch:        # Actions 화면에서 직접 실행하는 버튼
+    inputs:
+      popga_only:
+        description: "팝가만 실행 (기사 수집은 건너뜀)"
+        type: choice
+        options: ["아니오", "예"]
+        default: "아니오"
+      popga_backfill_days:
+        description: "최근 며칠 안에 끝난 팝가 팝업도 채울지 (0이면 안 채움)"
+        required: false
+        default: "0"
 
 jobs:
   run:
@@ -19,3 +29,5 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          POPGA_ONLY: ${{ github.event.inputs.popga_only }}
+          POPGA_BACKFILL_DAYS: ${{ github.event.inputs.popga_backfill_days }}
