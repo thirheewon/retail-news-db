@@ -702,8 +702,16 @@ def open_sheet():
 #      (공연·전시도 같은 번호 체계라 열어 봐야 구분된다)
 # 마지막으로 확인한 번호는 '코드표' 탭의 POPGA_STATE_CELL에 적어 둔다.
 POPGA_TAB = "팝업(팝가)"
-# '팝업(팝가)' 탭 열 순서 (A~M). L(운영 일수)·M(상태)은 시트 수식이 계산하므로 코드는 A~K만 쓴다.
+# '팝업(팝가)' 탭 열 순서 (A~M). L(운영 일수)·M(상태)은 행마다 수식을 넣는다 (popga_formulas).
+# 머리글 한 칸의 ARRAYFORMULA로 계산하면 엑셀로 내려받을 때 수식이 지워져서 행별 수식으로 바꿨다.
 POPGA_COLUMNS = ["팝업명", "브랜드", "소개", "카테고리(원본)", "패션", "시설명", "층", "상권", "주소", "시작일", "종료일"]
+
+
+def popga_formulas(r):
+    """r행의 운영 일수·상태 수식 (구글 시트와 엑셀 모두에서 동작)"""
+    s, e = f"${popga_col('시작일')}{r}", f"${popga_col('종료일')}{r}"
+    return [f'=IF(OR($A{r}="",{s}="",{e}=""),"",{e}-{s}+1)',
+            f'=IF(OR($A{r}="",{s}=""),"",IF(TODAY()<{s},"운영예정",IF(OR({e}="",TODAY()<={e}),"운영중","운영종료")))']
 
 
 def popga_col(name):
@@ -1056,7 +1064,8 @@ def run_popga(sh, districts, brand_text):
             first = len(existing) + 1
             if first + len(rows) - 1 > ws.row_count:
                 ws.add_rows(first + len(rows) - 1 - ws.row_count + 100)
-            last = popga_col(POPGA_COLUMNS[-1])
+            rows = [row + popga_formulas(first + k) for k, row in enumerate(rows)]
+            last = chr(ord("A") + len(rows[0]) - 1)
             ws.update(values=rows, range_name=f"A{first}:{last}{first + len(rows) - 1}", value_input_option="USER_ENTERED")
         if updates:
             ws.batch_update(updates, value_input_option="USER_ENTERED")
@@ -1086,9 +1095,9 @@ def run_popga(sh, districts, brand_text):
                 refill_items.append(d)
                 refill_row[d["id"]] = r
         filled = popga_ai(refill_items, districts, brand_text) if refill_items else {}
-        last = popga_col(POPGA_COLUMNS[-1])
+        last = chr(ord("A") + len(POPGA_COLUMNS) + 1)
         fills = [{"range": f"A{refill_row[it['id']]}:{last}{refill_row[it['id']]}",
-                  "values": [popga_row(it, *filled[it["id"]])]}
+                  "values": [popga_row(it, *filled[it["id"]]) + popga_formulas(refill_row[it["id"]])]}
                  for it in refill_items if it["id"] in filled]
         if fills:
             ws.batch_update(fills, value_input_option="USER_ENTERED")
