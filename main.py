@@ -707,11 +707,12 @@ POPGA_COLUMNS = ["팝업명", "브랜드", "카테고리(원본)", "패션 관�
 POPGA_SITEMAP = "https://popga.co.kr/sitemap/2.xml"
 POPGA_PAGE = "https://popga.co.kr/popup/{id}"
 POPGA_STATE_CELL = "L2"
-POPGA_SEED_CELL = "L3"    # 코드표: 한 번만 채울 팝가 번호 목록(쉼표 구분). 다 넣으면 코드가 비운다           # 코드표 탭: 마지막으로 확인한 팝가 번호 (L1은 제목)
+POPGA_SEED_CELL = "L3"    # 코드표: 한 번만 채울 팝가 번호 목록(쉼표 구분). 다 넣으면 코드가 비운다 (L2는 마지막 확인 번호, L1은 제목)
 POPGA_FIRST_SCAN = 300            # 마지막 번호 기록이 없을 때 처음 훑을 최신 번호 수
 POPGA_MAX_NEW = 600               # 한 번에 여는 새 번호 상한 (며칠 실행을 걸러도 따라잡을 정도)
 POPGA_MAX_REFRESH = 150           # 날짜 변경 확인으로 다시 여는 기존 팝업 수 상한
 POPGA_DELAY = 1                   # 상세 페이지 요청 사이 대기(초). 사이트에 부담을 주지 않도록
+POPGA_MAX_FAILS = 5               # 상세 페이지가 연속으로 이만큼 실패하면 접속이 막힌 것으로 보고 그 단계를 멈춘다
 POPGA_FILL_LIMIT = 600            # 한 번에 AI로 브랜드·상권을 채우는 빈 행 수 상한
 # AI에 한 번에 보내는 팝업 수 (브랜드·상권 정리. 제목과 위치만 보내므로 크게 잡아도 된다)
 POPGA_AI_BATCH = 30
@@ -782,16 +783,42 @@ def popga_new_ids(last_id):
     return new[-POPGA_MAX_NEW:]
 
 
+FLOOR_TOKEN = re.compile(
+    r"(?:지하\s*(\d+)\s*층?"                        # 지하 2층, 지하2
+    r"|(?<![A-Za-z])B\s*(\d+)\s*(?:층|F)?"           # B1, B1층, B1F
+    r"|(?<![A-Za-z])L\s*(\d+)"                       # L1 (IFC몰 등 레벨 표기)
+    r"|(\d+)\s*(?:층|F))"                            # 5층, 5F
+    r"(?![0-9A-Za-z])")
+
+
 def popga_floor(detail):
-    """상세 위치에서 시설명과 층을 나눈다. 예: '더현대서울 5층 웨이브서울' → ('더현대서울', '5F')
-    '신세계백화점 센텀시티점 지하 2층 카카오프렌즈 매장' → ('신세계백화점 센텀시티점', 'B2')"""
+    """상세 위치에서 시설명과 층을 나눈다.
+    '더현대서울 5층 웨이브서울' → ('더현대서울', '5F')
+    '신세계백화점 센텀시티점 지하 2층 카카오프렌즈 매장' → ('신세계백화점 센텀시티점', 'B2')
+    '1층 및 2층' → ('', '1F, 2F') / '롯데월드몰 1~2층' → ('롯데월드몰', '1F~2F')
+    층이 여러 개면 모두 적고, 시설명은 첫 층 표기 앞부분(없으면 마지막 층 표기 뒷부분)으로 정한다."""
     detail = (detail or "").strip()
-    m = re.search(r"(지하\s*(\d+)\s*층|B\s*(\d+)\s*(?:층|F)?|(\d+)\s*층|(\d+)\s*F)\b", detail)
-    if not m:
+    # '1~2층' → '1층~2층', '지하1~2층' → '지하1층~지하2층' (범위 표기를 층 두 개로 풀어 둔다)
+    norm = re.sub(r"지하\s*(\d+)\s*층?\s*~\s*(?:지하\s*)?(\d+)\s*층", r"지하\1층~지하\2층", detail)
+    norm = re.sub(r"(?<![A-Za-z\d])(\d+)\s*~\s*(\d+)\s*(층|F)", r"\1\3~\2\3", norm)
+    tokens = list(FLOOR_TOKEN.finditer(norm))
+    if not tokens:
         return detail, ""
-    basement = m.group(2) or m.group(3)
-    floor = f"B{basement}" if basement else f"{m.group(4) or m.group(5)}F"
-    facility = detail[:m.start()].strip(" ,·-") or detail[m.end():].strip(" ,·-")
+    floors, seps = [], []
+    for k, m in enumerate(tokens):
+        basement = m.group(1) or m.group(2)
+        f = f"B{basement}" if basement else f"{m.group(3) or m.group(4)}F"
+        if f in floors:
+            continue
+        if floors:
+            seps.append("~" if "~" in norm[tokens[k - 1].end():m.start()] else ", ")
+        floors.append(f)
+    floor = floors[0] + "".join(s + f for s, f in zip(seps, floors[1:]))
+    junk = " ,·-~/("
+    facility = re.sub(r"(\s*(및|와|과|,|/|~|·|-))+\s*$", "", norm[:tokens[0].start()]).strip(junk)
+    if not facility:
+        rest = re.sub(r"^\s*\([^)]*\)", "", norm[tokens[-1].end():])   # '3층(301호)'의 괄호는 버림
+        facility = re.sub(r"^\s*(및|,|/|~|·|-)+\s*", "", rest).strip(junk + ")")
     return facility, floor
 
 
@@ -865,8 +892,13 @@ def run_popga(sh, districts, brand_text):
         last_id = int(state) if state.isdigit() else (max(row_of) if row_of else None)
 
         # 1) 새 번호
-        new_ids = [i for i in popga_new_ids(last_id) if i not in row_of]
-        print(f"[팝가] 새 번호 {len(new_ids)}개 확인 (마지막 확인 번호 {last_id})")
+        # 사이트맵이 막혀도 처음 채우기·날짜 확인은 계속한다
+        try:
+            new_ids = [i for i in popga_new_ids(last_id) if i not in row_of]
+            print(f"[팝가] 새 번호 {len(new_ids)}개 확인 (마지막 확인 번호 {last_id})")
+        except Exception as e:
+            new_ids = []
+            print(f"[팝가 사이트맵 실패] {type(e).__name__}: {e} (새 번호 확인은 다음 실행 때)")
         new_items, checked = [], last_id or 0
         for spot_id in new_ids:
             try:
@@ -886,15 +918,25 @@ def run_popga(sh, districts, brand_text):
         seed_items, seed_left = [], []
         if seed_ids:
             print(f"[팝가] 처음 채우기 번호 {len(seed_ids)}개 확인 시작")
-        for spot_id in seed_ids:
+        fails = 0
+        for n, spot_id in enumerate(seed_ids, 1):
+            if fails >= POPGA_MAX_FAILS:
+                seed_left.extend(seed_ids[n - 1:])
+                print(f"[팝가 오류] 상세 페이지 {fails}번 연속 실패. 접속이 막힌 것으로 보고 처음 채우기를 멈춤 "
+                      f"(남은 {len(seed_ids) - n + 1}개는 L3에 남겨 다음 실행 때 다시 시도)")
+                break
             try:
                 d = popga_detail(spot_id)
+                fails = 0
             except Exception as e:
+                fails += 1
                 print(f"[팝가 상세 실패] {spot_id}: {e}")
                 seed_left.append(spot_id)
                 continue
             if d and d.get("type") == "STORE":
                 seed_items.append(d)
+            if n % 100 == 0:
+                print(f"[팝가] 처음 채우기 {n}/{len(seed_ids)} 확인 (팝업 {len(seed_items)}곳)")
             time.sleep(POPGA_DELAY)
         seed_items.sort(key=lambda d: (d.get("openDate") or "", d["id"]))
         new_items = seed_items + new_items
@@ -907,10 +949,16 @@ def run_popga(sh, districts, brand_text):
             opened = sheet_date(row[start_col]) if row[start_col] else None
             if (opened and opened > today) or not row[start_col + 1]:
                 refresh.append((spot_id, r, row))
+        fails = 0
         for spot_id, r, row in refresh[:POPGA_MAX_REFRESH]:
+            if fails >= POPGA_MAX_FAILS:
+                print(f"[팝가 오류] 상세 페이지 {fails}번 연속 실패. 날짜 변경 확인을 멈춤")
+                break
             try:
                 d = popga_detail(spot_id)
+                fails = 0
             except Exception as e:
+                fails += 1
                 print(f"[팝가 상세 실패] {spot_id}: {e}")
                 continue
             time.sleep(POPGA_DELAY)
