@@ -2,7 +2,7 @@
 리테일 브랜드 동향 DB 자동 수집기
 
 하루 한 번 실행되어 다음을 수행한다.
-1. 리테일·패션 매체 8곳에서 최근 기사 수집 (RSS, 뉴스 사이트맵, 목록 페이지)
+1. 리테일·패션 매체 9곳에서 최근 기사 수집 (RSS, 뉴스 사이트맵, 목록 페이지)
 2. 1차 선별: 키워드에 걸리면 통과, 안 걸리면 Gemini가 제목·요약을 보고 판단
 3. 기사 본문을 읽고 Gemini가 그룹·매장 변동·브랜드·장소·한 줄 요약을 채움
 4. 구글 시트 '전체 기사' 탭에 행 추가 (제목은 기사 링크로). 그룹 탭과 집계는 시트 수식이 자동으로 채운다
@@ -107,6 +107,8 @@ KEYWORDS = [
     "리뉴얼", "재단장", "새단장", "MD 개편",
     # 국내·해외 진출
     "국내 진출", "한국 진출", "직진출", "상륙", "해외 진출",
+    # 협업 상품·트렌드 (12/3 추가: Lite가 협업 컬렉션·트렌드 발표 기사를 자주 빠뜨렸다)
+    "협업", "콜라보", "컬렉션", "트렌드", "올해의 컬러",
 ]
 
 USER_AGENT = "Mozilla/5.0 (retail-news-db; personal research bot)"
@@ -303,9 +305,14 @@ SCREEN_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, �
 포함: 아래 중 하나라도 해당하거나 해당할 가능성이 있는 기사
 - 패션·뷰티·라이프스타일·외식·유통 브랜드나 기업의 소식
   (매장 출점·폐점·이전, 팝업, 매장 콘셉트·리뉴얼, 신제품, 마케팅, 실적, 투자, 인수합병)
-- 백화점·쇼핑몰·아울렛·대형마트·편의점 등 유통 시설과 상권 소식
-- 해외 브랜드의 국내 진출, 국내 브랜드의 해외 진출
-- 소재·스타일·카테고리의 유행, 상권의 변화(업종 구성·유동인구·임대료·공실)를 다루는 트렌드 기사
+- 신제품·시즌 컬렉션·협업 상품 출시, 광고·모델 캠페인, PPL 성과처럼 브랜드 하나의 제품·마케팅 소식.
+  작은 브랜드라도 포함한다 (예: 지센 캐시미어 컬렉션, 노스페이스 키즈 컬렉션, 팝마트 X 아이브 협업, 프로젝트엠 다운 점퍼)
+- 회사의 사업 확대·신사업 본격화 (예: 신세계인터내셔날 니치 향수 사업 확대)
+- 백화점·쇼핑몰·아울렛·대형마트·편의점·약국 등 유통 시설·채널과 상권 소식
+- 해외 브랜드의 국내 진출, 국내 브랜드의 해외 진출, 해외 브랜드의 국내 전개 방식 변화(라이선스 종료, 직수입·직진출 전환, 재진출)
+- 트렌드 기사: 소재·스타일·컬러·카테고리의 유행(예: 팬톤 올해의 컬러), 패션 시장 전망 보고서(예: 맥킨지·BoF 전망),
+  소비 행태 변화(예: 비싼 패딩 대신 저가 아이템을 겹쳐 입음), 상권의 변화(업종 구성·유동인구·임대료·공실)
+- 여러 브랜드가 함께 여는 판매 행사·마켓·박람회형 팝업 (예: 모던한복 29개 브랜드의 한복살롱)
 - 처음 보는 이름이라도 매장·공간·지역명(성수, 연남, 도산 등)과 함께 나오면 포함
 
 제외: 아래처럼 리테일 브랜드·매장·유통과 연결되지 않는 것이 분명한 기사
@@ -316,6 +323,7 @@ SCREEN_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, �
   매장이나 사업 내용의 변화가 없는 기업 소식
 - 식품·음료·주류 제조사의 제품 출시·가격 인상·제품 수상, 식재료 물가 (매장·유통 채널 이야기가 없는 것)
 - 해킹·보안 사고, 공장·생산 설비 증설, 창업자 발언 논란·주가 변동
+- 본사·사옥(사무실) 이전, 의약품·건강기능식품, 웨딩·교육 같은 서비스업 소식
 
 각 기사는 번호, 제목, 짧은 요약으로 주어진다.
 포함할 기사의 번호만 JSON 배열로 답하라. 예: [0, 2, 5]
@@ -335,7 +343,7 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
   임원 인사·승진·선임 명단, 명예학위·수상·표창, 사회공헌·기부·환경 활동, 창립 기념행사,
   제품이 어워즈에서 상을 받았다는 소식과 그 기념 기획세트,
   식품·음료·주류 제조사의 제품 출시·가격 인상·제품 수상, 식재료 물가,
-  해킹·보안 사고, 공장·생산 설비 증설, 창업자·경영진 발언 논란, 주가 변동.
+  해킹·보안 사고, 공장·생산 설비 증설, 창업자·경영진 발언 논란, 주가 변동, 본사·사옥(사무실) 이전.
   단, 같은 기사 본문에 매장 출점·폐점, 매장 전략 변경, 사업 철수·법인 분리 같은 변화가 함께 나오면 true.
   외식·F&B 브랜드가 매장을 열거나 매장 운영 방식을 바꾸는 기사는 true
 - "group": 기사의 핵심 주제에 가장 맞는 그룹 하나
@@ -360,19 +368,26 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
   한 상권에 여러 브랜드가 잇따라 매장을 연 소식을 나열하는 기사도 여기
 - 폐점·퇴점: 브랜드가 매장을 닫거나 철수하는 것이 기사의 핵심. 시설의 휴업·폐점도 포함
 - 팝업: 기간이 정해진 팝업스토어가 기사의 핵심
-- 매장차별화 전략: 브랜드가 매장을 어떻게 만들고 운영하는지에 대한 전략. 매장 포맷·콘셉트, 공간 구성, 체험 요소, 디지털 설비(ESL, 사이니지 등), 문화·전시 공간 접목 등. 신규 매장이든 리뉴얼이든 이 내용이 핵심이면 여기
+- 매장차별화 전략: 브랜드가 매장을 어떻게 만들고 운영하는지에 대한 전략. 매장 포맷·콘셉트, 공간 구성, 체험 요소, 디지털 설비(ESL, 사이니지 등), 문화·전시 공간 접목 등. 신규 매장이든 리뉴얼이든 이 내용이 핵심이면 여기.
+  매장 설비·공간이 언급돼도 기사의 핵심이 판매량·매출 같은 성과 수치면 매장차별화 전략이 아니다
 - 시설 MD 개편: 쇼핑몰·백화점·아울렛 등 시설이 층이나 구역을 리뉴얼하거나 테넌트 구성을 바꿈. 주체는 시설 운영사
   (매장차별화 전략은 주체가 브랜드, 시설 MD 개편은 주체가 시설. 백화점·몰이 자기 시설의 층·구역·외관·랜드마크를 바꾸면 시설 MD 개편)
 - 국내 진출: 해외 브랜드가 한국에 처음 들어오거나, 한국 법인을 세워 직진출로 전환하거나, 국내 유통 계약을 맺음
 - 해외 진출: 한국 브랜드가 해외에 매장·팝업을 열거나, 해외 유통 채널에 입점하거나, 해외 법인·파트너 계약을 맺음
-- 실적·경영: 회사·브랜드의 기간 실적(분기·반기·연간 매출과 이익, 사업부 실적), 투자, 인수합병, 법인 분리·사업부 통폐합 같은 사업 구조 변화.
+- 실적·경영: 회사·브랜드의 기간 실적(분기·반기·연간 매출과 이익, 사업부 실적), 투자, 인수합병, 법인 분리·사업부 통폐합 같은 사업 구조 변화,
+  회사가 한 사업 분야를 본격적으로 키우는 사업 확대·신사업 진출.
+  상설 매장 하나의 개점 후 누적·연간 판매량·매출 성과(예: 플래그십 1년 누적 판매량)도 기간 실적으로 보고 여기에 둔다.
   특정 행사·세일·팝업의 흥행 수치(방문객 수, 행사 기간 판매액·증가율)는 실적·경영이 아니라 제품·마케팅·행사다.
+  한 브랜드가 신제품 라인을 내는 것은 사업 확대가 아니라 제품·마케팅·행사다.
   임원 인사 자체는 해당하지 않는다
 - 제품·마케팅·행사: 신제품, 협업 상품, 광고, 캠페인, 행사, 세일·프로모션과 그 흥행 성과, 장식처럼 일시적인 연출.
   특정 브랜드 하나의 제품·행사가 핵심인 기사
 - 트렌드: 특정 브랜드 하나가 아니라 여러 브랜드·카테고리·매장에 걸친 흐름이 기사의 핵심.
   · 소비·상품 트렌드: 소재·스타일·카테고리의 유행을 시장 데이터(거래액·검색량 등)나 여러 브랜드 사례로 설명
   · 상권 트렌드: 특정 상권의 업종 구성, 유동인구·매출, 임대료, 공실, 뜨는 상권·지는 상권처럼 상권이 왜 어떻게 바뀌는지 분석
+  · 업계 전망·발표: 패션 시장 전망 보고서(맥킨지·BoF 등), 올해의 컬러(팬톤) 같은 컬러·소재 트렌드 발표, 국내외 소비·판매 통계
+  · 여러 회사의 같은 움직임: 편의점들의 서비스 경쟁, 백화점들의 VIP 정책, 여러 브랜드의 일본 진출처럼 3곳 이상이 대등하게 나오는 흐름.
+    한 브랜드가 주인공이고 다른 곳은 비교로만 나오면 트렌드가 아니라 그 주제의 그룹이다
   개점·출점과의 경계: 누가 어디에 열었는지를 전하는 기사는 개점·출점, 상권이 왜 바뀌는지를 분석하고 매장 개점은 그 근거로 나오는 기사는 트렌드
 - 기타: 위 어디에도 맞지 않음
 
@@ -406,6 +421,16 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 - 성수에 여러 브랜드가 잇따라 매장을 엶 → group=개점·출점, store_change=출점, district=성수, brands=그 브랜드들 모두
 - 대형마트 체인의 다수 점포가 영업 중단 → group=폐점·퇴점 또는 실적·경영, store_change=폐점, facility=본문에 이름이 나온 점포 모두, district="" (여러 지역)
 - 백화점이 본점 외벽에 미디어파사드를 설치하고 랜드마크로 꾸밈 → group=시설 MD 개편, store_change=""
+- 1년 전 연 성수 플래그십의 1년 누적 판매량·외국인 비중을 전하고 해외 확장 계획을 덧붙임
+  → group=실적·경영, store_change="", facility=그 플래그십, district=성수 (매장차별화 전략이 아님)
+- 새로 연 외식 매장이 개점 3주 만에 매출 1억 원 → group=실적·경영, store_change=출점
+- 패션 회사가 니치 향수 사업을 본격적으로 키우며 편집숍에서 수입 향수 팝업을 엶
+  → group=실적·경영, store_change=팝업, brands=그 회사와 팝업 브랜드, facility=그 편집숍
+- 아웃도어 브랜드의 신발 라인 확장 기사인데 명동 편집숍 안에서 팝업을 엶
+  → group=제품·마케팅·행사, store_change=팝업, facility=그 편집숍 이름(예: 8DIVISION 명동), district=명동
+- 팬톤이 올해의 컬러를 발표 / 맥킨지·BoF가 내년 패션 시장 저성장을 전망 → group=트렌드, brands=""
+- 해외 아웃도어 브랜드 여럿이 라이선스 대신 직수입으로 재진출 → group=국내 진출, brands=그 브랜드들
+- 뷰티 회사가 중국 티몰 광군절 행사에서 매출 462% 증가 → group=제품·마케팅·행사, district="" (온라인몰 판매라 장소 없음)
 
 브랜드 규칙:
 - 매장을 내거나 상품을 파는 패션·뷰티·라이프스타일·외식·유통 브랜드만 적는다
@@ -417,8 +442,11 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 
 시설명 규칙:
 - 기사가 그 매장·시설에서 일어난 일(개점·폐점·이전·팝업·행사)을 직접 다루면 그 이름을 모두 쉼표로 적는다. 개수 제한은 없다
-- 쇼핑몰·백화점·아울렛·상가 건물·테마파크처럼 입점한 건물이 있으면 건물 이름을 적는다 (예: 롯데캐슬플라자, 더현대 서울, 스타필드 하남)
+- 쇼핑몰·백화점·아울렛·상가 건물·테마파크처럼 입점한 건물이 있으면 건물 이름만 적는다 (예: 롯데캐슬플라자, 더현대 서울, 스타필드 하남).
+  그 건물 안의 매장 이름(브랜드 + 지점)은 함께 적지 않는다
+  예: 무신사 킥스가 파르나스몰 B1에 4호점 개점 → facility="파르나스몰" ("무신사 킥스 파르나스몰점, 파르나스몰"이 아님)
 - 가두 매장이면 매장 이름을 적는다 (예: 까르띠에 메종 청담, W한남, 세터 아페로샵)
+- 편집숍·플래그십 매장 안에서 연 팝업은 그 편집숍·플래그십 이름을 적는다 (예: 8DIVISION 명동, 분더샵 청담, W한남)
 - 같은 건물이 여러 번 나오면 한 번만 적는다
 - 위치를 설명하려고 언급한 다른 매장·건물("○○ 인근", "○○ 옆"), 실적 순위나 사례로만 언급한 매장은 적지 않는다
 - 시설명은 상권과 별개로 판단한다. 상권을 비우는 기사라도 시설명은 적는다
@@ -429,9 +457,10 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 - 상권 트렌드 기사는 그 기사가 다루는 상권을 적는다
 - 온·오프라인 병행 기사라도 본문에 오프라인 장소가 구체적으로 나오면 그 상권을 적는다
 - 본문에 오프라인 장소가 없으면(실적·인사·신제품·광고·온라인 기사 등) district와 location_type 모두 ""
-- 해외에서 일어난 일이면 district는 "해외"
+- 해외에서 일어난 일이면 district는 "해외". 단 해외 온라인몰(티몰·아마존 등) 판매는 오프라인 장소가 아니므로 ""
 - 상권 목록에 딱 맞는 곳이 없으면 가장 가까운 넓은 범주(기타 서울, 경기·인천, 부산, 기타 지방 등)를 고른다
-- location_type은 district를 정할 수 있을 때만 채운다
+- location_type은 district를 정할 수 있고 매장·행사 장소가 하나로 특정될 때만 채운다
+  (예: 칸·파리 등 해외 여러 도시의 쇼룸 참가 → district=해외, location_type="")
 - 상권은 정했고 본문에 쇼핑몰·백화점·아울렛 같은 입점 시설이 나오지 않는 오프라인 매장·행사 장소는 location_type을 "가두"로 적는다
 - 상권은 같아도 매장·시설마다 입지 유형이 다르면 location_type만 ""
 - 시설이 있는 곳의 상권으로 판단한다. 헷갈리기 쉬운 예:
@@ -644,6 +673,10 @@ def hyperlink(url, title):
 
 # 표준 시설명 표 (코드표 '표준 시설명'·'시설 별칭' 열에서 실행마다 읽는다). [(정규화한 별칭, 표준 이름)], 긴 별칭부터
 FACILITY_ALIASES = []
+# 코드표 상권 목록 (실행마다 main()에서 채운다). 팝가 시설명이 상권 이름뿐인지 볼 때 쓴다
+DISTRICT_NAMES = []
+# 표준 시설의 상권 (코드표 '시설 상권' 열). {표준 이름: 상권}. 팝가 상권을 시설 기준으로 고정할 때 쓴다
+FACILITY_DISTRICT = {}
 
 
 def facility_key(name):
@@ -657,10 +690,11 @@ def load_facility_aliases(code_ws):
     header = code_ws.row_values(1)
     if "표준 시설명" not in header:
         return
-    i = header.index("표준 시설명") + 1
-    names = code_ws.col_values(i)[1:]
-    aliases = code_ws.col_values(i + 1)[1:] if "시설 별칭" in header else []
+    names = code_ws.col_values(header.index("표준 시설명") + 1)[1:]
+    aliases = code_ws.col_values(header.index("시설 별칭") + 1)[1:] if "시설 별칭" in header else []
+    districts = code_ws.col_values(header.index("시설 상권") + 1)[1:] if "시설 상권" in header else []
     pairs = []
+    FACILITY_DISTRICT.clear()
     for k, std in enumerate(names):
         std = std.strip()
         if not std:
@@ -668,8 +702,10 @@ def load_facility_aliases(code_ws):
         for a in [std] + (aliases[k].split(",") if k < len(aliases) else []):
             if facility_key(a):
                 pairs.append((facility_key(a), std))
+        if k < len(districts) and districts[k].strip():
+            FACILITY_DISTRICT[std] = districts[k].strip()
     FACILITY_ALIASES[:] = sorted(pairs, key=lambda p: -len(p[0]))
-    print(f"[시설명] 표준 시설명 {len(set(s for _, s in pairs))}개, 별칭 {len(pairs)}개 읽음")
+    print(f"[시설명] 표준 시설명 {len(set(s for _, s in pairs))}개, 별칭 {len(pairs)}개, 상권 지정 {len(FACILITY_DISTRICT)}개 읽음")
 
 
 def std_facility(name):
@@ -690,6 +726,11 @@ def clean_facility(facility):
         f = std_facility(f.strip())
         if f and f not in seen:
             seen.append(f)
+    # 건물 안 매장 이름은 건물 이름과 함께 적지 않는다 (12/3: '무신사 킥스 파르나스몰점, 파르나스몰' → '파르나스몰').
+    # 다른 시설명을 품고 '점'으로 끝나는 이름을 그 건물 안의 매장으로 본다
+    keys = [facility_key(f) for f in seen]
+    seen = [f for f, k in zip(seen, keys)
+            if not (k.endswith("점") and any(o != k and o in k for o in keys))]
     return ", ".join(seen)
 
 
@@ -763,7 +804,7 @@ def open_sheet():
 #   1) 검색엔진용 사이트맵(/sitemap/2.xml)에서 지난번 이후 새로 생긴 상세 페이지 번호를 찾고
 #   2) 새 번호의 상세 페이지(/popup/번호)를 열어 팝업(STORE)만 골라 제목·카테고리·주소·상세 위치·기간을 옮긴다
 #      (공연·전시도 같은 번호 체계라 열어 봐야 구분된다)
-# 마지막으로 확인한 번호는 '코드표' 탭의 POPGA_STATE_CELL에 적어 둔다.
+# 마지막으로 확인한 번호는 '코드표' 탭의 '팝가 기록' 칸에 적어 둔다 (popga_cells).
 POPGA_TAB = "팝업(팝가)"
 # '팝업(팝가)' 탭 열 순서 (A~M). L(운영 일수)·M(상태)은 행마다 수식을 넣는다 (popga_formulas).
 # 머리글 한 칸의 ARRAYFORMULA로 계산하면 엑셀로 내려받을 때 수식이 지워져서 행별 수식으로 바꿨다.
@@ -782,14 +823,24 @@ def popga_col(name):
     return chr(ord("A") + POPGA_COLUMNS.index(name))
 POPGA_SITEMAP = "https://popga.co.kr/sitemap/2.xml"
 POPGA_PAGE = "https://popga.co.kr/popup/{id}"
-POPGA_STATE_CELL = "L2"
-POPGA_SEED_CELL = "L3"    # 코드표: 한 번만 채울 팝가 번호 목록(쉼표 구분). 다 넣으면 코드가 비운다 (L2는 마지막 확인 번호, L1은 제목)
+# 코드표의 팝가 기록 칸. 머리글이 '팝가 기록'인 열의 오른쪽 열('값')에서 2행이 마지막 확인 번호,
+# 3행이 처음 채울 번호 목록(쉼표 구분, 다 넣으면 코드가 비운다). 12/3 코드표 정리 때 위치 대신 머리글로 찾게 바꿨다
+POPGA_STATE_HEADER = "팝가 기록"
+
+
+def popga_cells(code_ws):
+    """코드표에서 (마지막 확인 번호 칸, 처음 채울 번호 칸) 주소. 머리글이 없으면 예전 위치(L2, L3)"""
+    header = code_ws.row_values(1)
+    if POPGA_STATE_HEADER not in header:
+        return "L2", "L3"
+    col = gspread.utils.rowcol_to_a1(1, header.index(POPGA_STATE_HEADER) + 2)[:-1]
+    return f"{col}2", f"{col}3"
 POPGA_FIRST_SCAN = 300            # 마지막 번호 기록이 없을 때 처음 훑을 최신 번호 수
 POPGA_MAX_NEW = 600               # 한 번에 여는 새 번호 상한 (며칠 실행을 걸러도 따라잡을 정도)
 POPGA_MAX_REFRESH = 150           # 날짜 변경 확인으로 다시 여는 기존 팝업 수 상한
 POPGA_DELAY = 3                   # 상세 페이지 요청 사이 대기(초). 1초 간격으로는 80번쯤 뒤 429(요청 과다)가 났다 (12/2)
 POPGA_429_WAITS = [60, 120, 240]  # 429가 나면 이만큼(초) 쉬고 같은 번호를 다시 연다. 응답에 Retry-After가 더 길면 그만큼
-POPGA_SEED_MINUTES = 40           # 처음 채우기에 쓰는 최대 시간(분). 넘으면 남은 번호는 L3에 남겨 다음 실행 때
+POPGA_SEED_MINUTES = 40           # 처음 채우기에 쓰는 최대 시간(분). 넘으면 남은 번호는 코드표에 남겨 다음 실행 때
 POPGA_MAX_FAILS = 5               # 상세 페이지가 연속으로 이만큼 실패하면 접속이 막힌 것으로 보고 그 단계를 멈춘다
 POPGA_REFILL_MAX = 150           # 소개가 빈 기존 행을 상세 페이지를 다시 열어 채우는 한 실행당 상한
 POPGA_FILL_LIMIT = 600            # 한 번에 AI로 브랜드·상권을 채우는 빈 행 수 상한
@@ -807,6 +858,9 @@ POPGA_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리
   · 브랜드 팝업이면 브랜드명, 캐릭터·IP 팝업이면 그 캐릭터·IP 이름(예: 치이카와, 산리오캐릭터즈), 아티스트 팝업이면 아티스트명
   · 협업 팝업은 양쪽 모두 (예: "KFC X 어벤져스" → KFC, 어벤져스)
   · 입점 장소(백화점·쇼핑몰·편집숍 이름), 운영 대행사, 이벤트 이름은 넣지 않는다
+  · 브랜드 행사의 모델·앰배서더 연예인은 넣지 않는다 (예: "MLB WINTER CITY: SAVE KARINA" → MLB)
+  · 굿즈숍·편집숍·마켓이 여러 IP·브랜드를 모아 파는 팝업은 그 숍 이름만 쓴다
+    (예: "마리페(MARIFE) 팝업 스토어"에 애니 IP 5개 → 마리페, "텐바이텐 만지작 스토어" → 텐바이텐)
   · 아래 '표준 브랜드명' 목록에 있으면 그 표기를 쓴다
   · 영문 브랜드명은 원문 표기 그대로 쓴다 (예: YUZY → YUZY. 한글로 옮기지 않는다)
   · 도서전·전시·축제처럼 브랜드가 아닌 행사형 팝업은 주최 회사·브랜드가 제목·태그에 있으면 그 이름, 없으면 빈칸 ""
@@ -817,6 +871,9 @@ POPGA_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리
         신세계 강남 / 신세계 강남점 센트럴 → 신세계백화점 강남점, 롯데월드몰 에비뉴엘 → 롯데월드몰
         용산아이파크 / 아이파크몰 리빙파크 → 용산 아이파크몰, 더현대서울 → 더현대 서울, 갤러리아 백화점 명품관 EAST → 갤러리아백화점 명품관
   · 단독 건물·가두 매장·카페·공원 등은 입력 이름을 그대로 둔다 (오타·띄어쓰기만 고침)
+  · 시설명은 건물·매장의 고유 이름만 쓴다. 아래는 시설명이 아니므로 ""로 둔다:
+    도로명·번지('성수 연무장길 81', '24-14, 아차산로 5길'), 역·출구·도보 안내('홍대입구역', '상수역 도보 1분'),
+    호수('103호'), '야외', 상권·지역 이름만 있는 것('홍대'), 팝업 이름 자체('UGG 북촌 팝업스토어', '미리위크 팝업')
   · 입력 시설명이 비어 있으면 주소의 건물명(괄호 안)이 쇼핑몰·백화점일 때만 그 이름, 아니면 빈칸 ""
 - "summary": 시트만 보고 무슨 팝업인지 알 수 있게 쓰는 한 줄 (40자 안팎). "어떤 브랜드인지 / 이 팝업에서 하는 일" 형식
   · 앞부분: 업종과 대표 상품(필요하면 타깃). 예: "스트리트 캐주얼 의류 브랜드", "비건 스킨케어 브랜드", "일본 애니메이션 IP"
@@ -824,13 +881,14 @@ POPGA_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리
   · 예: "20대 타깃 캐주얼 의류 브랜드 / FW 신상품 판매와 할인"
   · 입력의 제목·태그·카테고리·소개글에 있는 내용과 네가 확실히 아는 사실만 쓴다. 모르는 브랜드의 타깃·가격대를 지어내지 않는다.
     정보가 적으면 카테고리 수준으로만 쓴다 (예: "의류 브랜드 / 팝업스토어 판매")
+  · 앞부분과 뒷부분 사이에 반드시 " / "를 넣는다. 브랜드가 없는 행사는 앞부분에 행사 종류를 쓴다 (예: "도서 박람회 / 블라인드 북 추천")
 - "district": 아래 상권 목록 중 하나. 팝가 지역(시도/권역/동)과 상세 위치로 판단한다
   · 서울인데 목록에 맞는 상권이 없으면 "기타 서울", 경기·인천은 "경기·인천", 부산·대구는 그대로, 그 밖의 지방은 "기타 지방"
   · 헷갈리기 쉬운 예: 더현대 서울 → 여의도 / 타임스퀘어 → 영등포 / 코엑스·현대백화점 무역센터점 → 삼성·코엑스
     롯데월드몰·롯데백화점 잠실점 → 잠실 / 신세계 강남점·고속터미널 → 기타 서울 / 롯데백화점 본점·신세계 본점 → 명동
     성수동·서울숲·연무장길 → 성수 / 연남동 → 연남 / 동교동·서교동 → 홍대 / 합정동·상수동 → 합정·상수 / 창천동·대현동 → 신촌·이대
     압구정로데오역 일대 → 압구정로데오 / 청담동 → 청담 / 도산공원·도산대로 → 도산 / 신사동 가로수길과 세로수길은 서로 다른 상권
-    한남동 → 한남 / 한강로·용리단길 → 용산(용리단길) / 익선동·종로3가 → 종로·익선 / 삼청동·소격동·화동 → 북촌·삼청
+    한남동 → 한남 / 한강로·용리단길 → 용산(용리단길) / 익선동·종로3가·인사동 → 종로·익선 / 삼청동·소격동·화동·가회동 → 북촌·삼청
     을지로6·7가·DDP → 동대문 / 화양동·자양동 건대입구 → 건대
     논현동(언주로·학동로 일대)은 강남역이 아니다: 도산대로 변이면 도산, 그 밖은 기타 서울 / 강남역은 역삼동·서초동 강남역 주변만
 
@@ -938,6 +996,41 @@ def popga_floor(detail):
     return facility, floor
 
 
+# 팝가 시설명으로 쓰면 안 되는 값 (주소·역 안내·호수·팝업 이름). 12/3 팝가 571곳 검토에서 약 25곳 발견
+POPGA_NOT_FACILITY = re.compile(
+    r"(역(\s*\d+번)?\s*(출구.*|앞|근처)?$"            # 홍대입구역, 홍대입구역 6번 출구 앞
+    r"|도보\s*\d+\s*분"                               # 상수역 도보 1분
+    r"|^\d+(-\d+)?\s*,"                              # 24-14, 아차산로 5길
+    r"|(로|길)\s*\d+(-\d+)?$"                          # 성수 연무장길 81
+    r"|^[A-Za-z]?\d+\s*호|\d+\s*호$"                   # 103호, 101호 (합정동), ... 210호
+    r"|근처$|^야외"                                    # 서울숲 ○○ 근처, 야외, 야외 전시장
+    r"|팝업\s*스토어$|팝업$)")                         # UGG 북촌 팝업스토어, 미리위크 팝업
+
+
+def popga_clean_facility(name, districts=()):
+    """시설명이 주소·안내 문구·팝업 이름이거나 상권 이름뿐이면 비운다. 아니면 표준 시설명으로 바꾼다."""
+    name = (name or "").strip()
+    key = facility_key(name)
+    if name and any(key.startswith(alias) for alias, _ in FACILITY_ALIASES):
+        return std_facility(name)   # 표준 시설명 표에 있는 시설은 문구와 상관없이 표준 이름으로 ('오프뷰티 성수메가팩토리점 1호')
+    if not name or name in districts or POPGA_NOT_FACILITY.search(name):
+        return ""
+    return name
+
+
+# 주소 첫 단어(시도) → 상권. 서울은 상권을 시설·동으로 나눠야 해서 여기서 정하지 않는다
+REGION_DISTRICT = {"경기": "경기·인천", "인천": "경기·인천", "부산": "부산", "대구": "대구"}
+
+
+def popga_district(address, facility, ai_district):
+    """팝가 상권: 서울 밖이면 주소 시도로, 서울이면 표준 시설의 지정 상권(코드표 '시설 상권'), 없으면 AI 판단.
+    12/3 검토: 경기권 9곳이 빈칸, 같은 시설이 행마다 다른 상권(현대백화점 압구정본점 등)으로 들어간 문제를 막는다."""
+    region = (address or "").strip()[:2]
+    if region and region != "서울":
+        return REGION_DISTRICT.get(region, "기타 지방")
+    return FACILITY_DISTRICT.get(facility) or ai_district
+
+
 def popga_fashion(item):
     names = [(item.get("primaryCategory") or {}).get("name") or ""]
     names += [c.get("name") or "" for c in item.get("categories") or []]
@@ -1011,7 +1104,9 @@ def popga_ai(items, districts, brand_text):
 
 def popga_row(it, brands, district, ai_facility="", summary=""):
     facility, floor = popga_floor(it.get("addressDetail"))
-    facility = std_facility(ai_facility or facility)   # AI가 정한 이름(없으면 규칙으로 나눈 이름)을 표준 시설명 표로 한 번 더 통일
+    # AI가 정한 이름(없으면 규칙으로 나눈 이름)에서 주소·안내 문구를 걸러 내고 표준 시설명 표로 한 번 더 통일
+    facility = popga_clean_facility(ai_facility or facility, DISTRICT_NAMES)
+    district = popga_district(it.get("address"), facility, district)
     return [
         hyperlink(POPGA_PAGE.format(id=it["id"]), it.get("title", "")),
         brands,
@@ -1031,7 +1126,7 @@ def run_popga(sh, districts, brand_text):
     """팝가 팝업을 '팝업(팝가)' 탭에 쌓는다. 실패해도 기사 수집은 계속되도록, 오류는 기록만 하고 넘어간다.
     1) 사이트맵의 새 번호를 열어 팝업이면 추가
     2) 오픈 예정이거나 종료일이 비어 있는 기존 팝업은 다시 열어 날짜가 바뀌었으면 고침
-    3) 브랜드·상권이 비어 있는 행(처음 채운 행, AI가 실패했던 행)은 AI로 채움"""
+    3) 소개가 비었거나 형식이 맞지 않는 행(처음 채운 행, AI가 실패했던 행)은 AI로 다시 채움"""
     try:
         ws = sh.worksheet(POPGA_TAB)
         code_ws = sh.worksheet(CODE_TAB)
@@ -1044,7 +1139,8 @@ def run_popga(sh, districts, brand_text):
             if m:
                 row_of[int(m.group(1))] = (r, row, title)
 
-        state = (code_ws.acell(POPGA_STATE_CELL).value or "").strip()
+        state_cell, seed_cell = popga_cells(code_ws)
+        state = (code_ws.acell(state_cell).value or "").strip()
         last_id = int(state) if state.isdigit() else (max(row_of) if row_of else None)
 
         # 1) 새 번호
@@ -1068,13 +1164,13 @@ def run_popga(sh, districts, brand_text):
             if d and d.get("type") == "STORE":
                 new_items.append(d)
             elif not d:
-                no_data.append(spot_id)   # 아직 공개 전이거나 삭제된 페이지. 처음 채우기 목록(L3)에 넣어 다음 실행 때 한 번 더 본다
+                no_data.append(spot_id)   # 아직 공개 전이거나 삭제된 페이지. 처음 채우기 목록(코드표 '팝가 기록')에 넣어 다음 실행 때 한 번 더 본다
             time.sleep(POPGA_DELAY)
         if kinds:
             print(f"[팝가] 새 번호 종류: {', '.join(f'{k} {v}' for k, v in kinds.items())} (STORE만 기록)")
 
-        # 1-2) 처음 채우기: 코드표 L3에 적어 둔 번호(현재 진행·오픈 예정·최근 종료 팝업)
-        seed_raw = (code_ws.acell(POPGA_SEED_CELL).value or "").strip()
+        # 1-2) 처음 채우기: 코드표 '팝가 기록'의 '처음 채울 번호'에 적어 둔 번호(현재 진행·오픈 예정·최근 종료 팝업)
+        seed_raw = (code_ws.acell(seed_cell).value or "").strip()
         seed_ids = [int(x) for x in re.findall(r"\d+", seed_raw)]
         seed_ids = [i for i in dict.fromkeys(seed_ids) if i not in row_of and i not in new_ids]
         seed_items, seed_left = [], []
@@ -1086,7 +1182,7 @@ def run_popga(sh, districts, brand_text):
                 seed_left.extend(seed_ids[n - 1:])
                 why = (f"상세 페이지 {fails}번 연속 실패. 접속이 막힌 것으로 보고" if fails >= POPGA_MAX_FAILS
                        else f"{POPGA_SEED_MINUTES}분이 지나")
-                print(f"[팝가 오류] {why} 처음 채우기를 멈춤 (실패·미확인 {len(seed_left)}개는 L3에 남겨 다음 실행 때 다시 시도)")
+                print(f"[팝가 오류] {why} 처음 채우기를 멈춤 (실패·미확인 {len(seed_left)}개는 코드표에 남겨 다음 실행 때 다시 시도)")
                 break
             try:
                 d = popga_fetch(spot_id)
@@ -1145,22 +1241,32 @@ def run_popga(sh, districts, brand_text):
         if updates:
             ws.batch_update(updates, value_input_option="USER_ENTERED")
         if checked:
-            code_ws.update(values=[[checked]], range_name=POPGA_STATE_CELL)
+            code_ws.update(values=[[checked]], range_name=state_cell)
         if seed_raw or no_data:
-            code_ws.update(values=[[", ".join(map(str, seed_left + no_data))]], range_name=POPGA_SEED_CELL)
+            code_ws.update(values=[[", ".join(map(str, seed_left + no_data))]], range_name=seed_cell)
 
-        # 2-2) 기존 행 시설명을 표준 시설명 표로 다시 통일 (코드표에 별칭을 더하면 다음 실행에 반영된다)
-        fcol = POPGA_COLUMNS.index("시설명")
-        restd = [{"range": f"{popga_col('시설명')}{r}", "values": [[std_facility(row[fcol])]]}
-                 for _, (r, row, _) in row_of.items() if row[fcol] and std_facility(row[fcol]) != row[fcol]]
+        # 2-2) 기존 행 시설명·상권을 다시 맞춤 (코드표 표준 시설명·별칭·시설 상권을 고치면 다음 실행에 과거 행까지 반영된다)
+        #      시설명: 주소·안내 문구는 비우고 표준 이름으로 통일 / 상권: 서울 밖은 주소 시도, 서울은 표준 시설의 지정 상권
+        fcol, dcol, acol = (POPGA_COLUMNS.index(c) for c in ("시설명", "상권", "주소"))
+        restd, fixed_fac, fixed_dist = [], 0, 0
+        for _, (r, row, _) in row_of.items():
+            fac = popga_clean_facility(row[fcol], districts) if row[fcol] else ""
+            dist = popga_district(row[acol], fac, row[dcol])
+            if fac != row[fcol]:
+                restd.append({"range": f"{popga_col('시설명')}{r}", "values": [[fac]]})
+                fixed_fac += 1
+            if dist != row[dcol]:
+                restd.append({"range": f"{popga_col('상권')}{r}", "values": [[dist]]})
+                fixed_dist += 1
         if restd:
             ws.batch_update(restd, value_input_option="USER_ENTERED")
-            print(f"[팝가] 기존 행 시설명 {len(restd)}곳을 표준 시설명으로 바꿈")
+            print(f"[팝가] 기존 행 시설명 {fixed_fac}곳, 상권 {fixed_dist}곳을 표준에 맞게 바꿈")
 
         # 3) 소개가 빈 기존 행 다시 채우기 (처음 채운 뒤 AI가 실패한 행, 소개 열이 생기기 전에 들어간 행)
         #    상세 페이지를 다시 열어 행 전체(A~K)를 새로 쓴다. 브랜드·상권·시설명도 최신 규칙으로 다시 정해진다
+        #    소개가 '어떤 브랜드인지 / 하는 일' 형식(" / ")이 아닌 행도 다시 쓴다 (12/3: 약 30곳)
         blank = [(spot_id, r) for spot_id, (r, row, _) in row_of.items()
-                 if not row[POPGA_COLUMNS.index("소개")]][:POPGA_REFILL_MAX]
+                 if " / " not in row[POPGA_COLUMNS.index("소개")]][:POPGA_REFILL_MAX]
         refill_items, refill_row, fails = [], {}, 0
         for spot_id, r in blank:
             if fails >= POPGA_MAX_FAILS:
@@ -1250,6 +1356,7 @@ def main():
 
     groups = code_list("그룹")
     districts = code_list("상권")
+    DISTRICT_NAMES[:] = districts
     loc_types = code_list("입지 유형")
     changes = code_list("매장 변동")
     brand_rows = sh.worksheet(BRAND_TAB).get_all_values()[1:]
