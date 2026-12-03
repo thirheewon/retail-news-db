@@ -17,6 +17,7 @@ import html
 import json
 import os
 import re
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
@@ -27,6 +28,9 @@ import requests
 import trafilatura
 from lxml import html as lxml_html  # trafilatura와 함께 설치된다
 from google import genai
+
+# GitHub 실행 기록에서 줄 순서가 섞이지 않도록 출력할 때마다 바로 내보낸다
+sys.stdout.reconfigure(line_buffering=True)
 
 # ---------------------------------------------------------------
 # 설정
@@ -469,9 +473,10 @@ EXHAUSTED = set()
 # 모델별 혼잡(503) 횟수
 BUSY = {}
 # 한 모델이 이번 실행에서 이 횟수만큼 혼잡하면 더 쓰지 않는다
-BUSY_LIMIT = 3
+BUSY_LIMIT = 4
 # 후보 모델이 모두 혼잡할 때 다음 바퀴 전 대기(초)
-BUSY_WAIT = 60
+BUSY_WAIT = 120
+BUSY_ROUNDS = 3   # 후보가 모두 혼잡(503)하면 BUSY_WAIT초 쉬고 다시 도는 횟수 (12/3 아침 7시대에 Flash 전부 혼잡)
 
 # 정식 모델 이름만 쓴다. omni·preview·image 같은 변형은 무료 한도가 없거나 용도가 달라 제외
 # 'Gemini 3 Flash'처럼 API 이름에 -preview가 붙은 Flash도 후보에 넣되, 정식 모델 뒤에 둔다
@@ -558,7 +563,7 @@ def ask_ai(client, models, prompt, label):
     - 일일 한도 초과·모델 없음: 이번 실행에서 그 모델 제외 / 분당 한도: 기다렸다가 같은 모델로 한 번 더
     - 혼잡(503): 다음 모델로. 한 바퀴 동안 모두 혼잡했으면 잠시 기다렸다가 한 바퀴 더 돈다
     성공한 모델이 맨 앞에 오도록 순서를 바꿔, 다음 요청도 그 모델부터 쓴다."""
-    for round_no in range(2):
+    for round_no in range(BUSY_ROUNDS):
         any_busy = False
         for model in list(models):
             if model in EXHAUSTED:
@@ -570,7 +575,7 @@ def ask_ai(client, models, prompt, label):
                 models.insert(0, model)
                 return data, model
             any_busy = any_busy or fail == "busy"
-        if not any_busy or round_no == 1:
+        if not any_busy or round_no == BUSY_ROUNDS - 1:
             break
         print(f"[대기] 후보 모델이 모두 혼잡해 {BUSY_WAIT}초 기다린 뒤 한 바퀴 더 시도")
         time.sleep(BUSY_WAIT)
@@ -609,7 +614,13 @@ def classify(client, models, items, groups, brand_text, districts, loc_types, ch
     data, model = ask_ai(client, models, prompt, "AI 분류")
     if not isinstance(data, list):
         return {}, None
-    return {d["idx"]: d for d in data if isinstance(d, dict) and "idx" in d}, model
+    out = {}
+    for d in data:
+        if isinstance(d, dict) and str(d.get("idx", "")).strip().isdigit():
+            out[int(str(d["idx"]).strip())] = d   # 모델에 따라 번호를 "0"처럼 글자로 돌려준다 (12/3 3.6 Flash)
+    if len(out) < len(items):
+        print(f"[AI 분류] {model}: {len(items)}건 중 {len(out)}건만 번호를 읽음 (나머지는 보류)")
+    return out, model
 
 
 # ---------------------------------------------------------------
@@ -620,11 +631,52 @@ def hyperlink(url, title):
     return f'=HYPERLINK("{url.replace(chr(34), "%22")}", "{title.replace(chr(34), chr(34) * 2)}")'
 
 
+# 표준 시설명 표 (코드표 '표준 시설명'·'시설 별칭' 열에서 실행마다 읽는다). [(정규화한 별칭, 표준 이름)], 긴 별칭부터
+FACILITY_ALIASES = []
+
+
+def facility_key(name):
+    """시설명 비교용: 띄어쓰기·기호를 지우고 영문 대문자로, PLAZA는 플라자로"""
+    s = re.sub(r"[\s·\-_().,&]", "", str(name or "")).upper()
+    return s.replace("PLAZA", "플라자")
+
+
+def load_facility_aliases(code_ws):
+    """코드표의 '표준 시설명'(표준 이름)과 '시설 별칭'(쉼표 구분) 열을 읽는다. 표준 이름 자체도 별칭으로 본다."""
+    header = code_ws.row_values(1)
+    if "표준 시설명" not in header:
+        return
+    i = header.index("표준 시설명") + 1
+    names = code_ws.col_values(i)[1:]
+    aliases = code_ws.col_values(i + 1)[1:] if "시설 별칭" in header else []
+    pairs = []
+    for k, std in enumerate(names):
+        std = std.strip()
+        if not std:
+            continue
+        for a in [std] + (aliases[k].split(",") if k < len(aliases) else []):
+            if facility_key(a):
+                pairs.append((facility_key(a), std))
+    FACILITY_ALIASES[:] = sorted(pairs, key=lambda p: -len(p[0]))
+    print(f"[시설명] 표준 시설명 {len(set(s for _, s in pairs))}개, 별칭 {len(pairs)}개 읽음")
+
+
+def std_facility(name):
+    """표준 시설명 표에서 이 이름(으로 시작하는 별칭)을 찾아 표준 이름으로 바꾼다. 없으면 그대로.
+    예: '용산 아이파크몰 리빙파크' → '용산 아이파크몰', 'AK PLAZA 홍대' → 'AK플라자 홍대점'"""
+    key = facility_key(name)
+    for alias, std in FACILITY_ALIASES:
+        if key.startswith(alias):
+            return std
+    return (name or "").strip()
+
+
 def clean_facility(facility):
-    """시설명은 기사가 직접 다루는 매장·시설을 모두 쉼표로 적는다. 같은 이름은 한 번만 남긴다."""
+    """시설명은 기사가 직접 다루는 매장·시설을 모두 쉼표로 적는다. 같은 이름은 한 번만 남긴다.
+    표준 시설명 표에 있는 시설은 표준 이름으로 바꾼다."""
     seen = []
     for f in re.split(r",| 및 ", facility or ""):
-        f = f.strip()
+        f = std_facility(f.strip())
         if f and f not in seen:
             seen.append(f)
     return ", ".join(seen)
@@ -773,6 +825,9 @@ POPGA_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리
 
 상권 목록:
 {districts}
+
+표준 시설명 (이 목록에 있는 시설이면 반드시 이 표기를 쓴다):
+{facilities}
 
 표준 브랜드명 (별칭 포함):
 {brands}
@@ -927,10 +982,13 @@ def popga_ai(items, districts, brand_text):
                          f" / 시설명: {facility or '-'}"
                          f" / 카테고리: {', '.join(c.get('name', '') for c in it.get('categories') or []) or '-'}"
                          f" / 소개글: {popga_text(it) or '-'}")
-        prompt = POPGA_PROMPT.format(districts=", ".join(districts), brands=brand_text or "(아직 없음)",
+        facilities = ", ".join(dict.fromkeys(s for _, s in FACILITY_ALIASES)) or "(없음)"
+        prompt = POPGA_PROMPT.format(districts=", ".join(districts), brands=brand_text or "(아직 없음)", facilities=facilities,
                                      items="\n".join(lines))
         data, _ = ask_ai(client, screen_models, prompt, "팝가 정리")
         for d in data if isinstance(data, list) else []:
+            if isinstance(d, dict) and str(d.get("idx", "")).strip().isdigit():
+                d["idx"] = int(str(d["idx"]).strip())
             if isinstance(d, dict) and isinstance(d.get("idx"), int) and 0 <= d["idx"] < len(batch):
                 district = d.get("district") if d.get("district") in districts else ""
                 out[batch[d["idx"]]["id"]] = (str(d.get("brands") or "").strip(), district,
@@ -940,9 +998,9 @@ def popga_ai(items, districts, brand_text):
     return out
 
 
-def popga_row(it, brands, district, std_facility="", summary=""):
+def popga_row(it, brands, district, ai_facility="", summary=""):
     facility, floor = popga_floor(it.get("addressDetail"))
-    facility = std_facility or facility   # AI가 표준 시설명을 못 정하면 규칙으로 나눈 이름
+    facility = std_facility(ai_facility or facility)   # AI가 정한 이름(없으면 규칙으로 나눈 이름)을 표준 시설명 표로 한 번 더 통일
     return [
         hyperlink(POPGA_PAGE.format(id=it["id"]), it.get("title", "")),
         brands,
@@ -986,7 +1044,7 @@ def run_popga(sh, districts, brand_text):
         except Exception as e:
             new_ids = []
             print(f"[팝가 사이트맵 실패] {type(e).__name__}: {e} (새 번호 확인은 다음 실행 때)")
-        new_items, checked = [], last_id or 0
+        new_items, checked, kinds, no_data = [], last_id or 0, {}, []
         for spot_id in new_ids:
             try:
                 d = popga_fetch(spot_id)
@@ -994,9 +1052,15 @@ def run_popga(sh, districts, brand_text):
                 print(f"[팝가 상세 실패] {spot_id}: {e}")
                 break   # 이 번호부터 다음 실행 때 다시 본다
             checked = spot_id
+            kind = (d or {}).get("type") or "데이터 없음"
+            kinds[kind] = kinds.get(kind, 0) + 1
             if d and d.get("type") == "STORE":
                 new_items.append(d)
+            elif not d:
+                no_data.append(spot_id)   # 아직 공개 전이거나 삭제된 페이지. 처음 채우기 목록(L3)에 넣어 다음 실행 때 한 번 더 본다
             time.sleep(POPGA_DELAY)
+        if kinds:
+            print(f"[팝가] 새 번호 종류: {', '.join(f'{k} {v}' for k, v in kinds.items())} (STORE만 기록)")
 
         # 1-2) 처음 채우기: 코드표 L3에 적어 둔 번호(현재 진행·오픈 예정·최근 종료 팝업)
         seed_raw = (code_ws.acell(POPGA_SEED_CELL).value or "").strip()
@@ -1071,8 +1135,16 @@ def run_popga(sh, districts, brand_text):
             ws.batch_update(updates, value_input_option="USER_ENTERED")
         if checked:
             code_ws.update(values=[[checked]], range_name=POPGA_STATE_CELL)
-        if seed_raw:
-            code_ws.update(values=[[", ".join(map(str, seed_left))]], range_name=POPGA_SEED_CELL)
+        if seed_raw or no_data:
+            code_ws.update(values=[[", ".join(map(str, seed_left + no_data))]], range_name=POPGA_SEED_CELL)
+
+        # 2-2) 기존 행 시설명을 표준 시설명 표로 다시 통일 (코드표에 별칭을 더하면 다음 실행에 반영된다)
+        fcol = POPGA_COLUMNS.index("시설명")
+        restd = [{"range": f"{popga_col('시설명')}{r}", "values": [[std_facility(row[fcol])]]}
+                 for _, (r, row, _) in row_of.items() if row[fcol] and std_facility(row[fcol]) != row[fcol]]
+        if restd:
+            ws.batch_update(restd, value_input_option="USER_ENTERED")
+            print(f"[팝가] 기존 행 시설명 {len(restd)}곳을 표준 시설명으로 바꿈")
 
         # 3) 소개가 빈 기존 행 다시 채우기 (처음 채운 뒤 AI가 실패한 행, 소개 열이 생기기 전에 들어간 행)
         #    상세 페이지를 다시 열어 행 전체(A~K)를 새로 쓴다. 브랜드·상권·시설명도 최신 규칙으로 다시 정해진다
@@ -1146,6 +1218,20 @@ def main():
 
     code_ws = sh.worksheet(CODE_TAB)
     code_header = code_ws.row_values(1)
+    load_facility_aliases(code_ws)
+
+    # 이미 쌓인 기사의 시설명도 표준 시설명 표로 통일 (코드표에 별칭을 더하면 다음 실행에 반영된다)
+    fac_col = ARTICLE_COLUMNS.index("시설명")
+    fac_letter = chr(ord("A") + fac_col)
+    restd = []
+    for r, row in enumerate(existing[1:], start=2):
+        if len(row) > fac_col and row[fac_col]:
+            new = clean_facility(row[fac_col])
+            if new != row[fac_col]:
+                restd.append({"range": f"{fac_letter}{r}", "values": [[new]]})
+    if restd:
+        art_ws.batch_update(restd, value_input_option="USER_ENTERED")
+        print(f"[시설명] 전체 기사 {len(restd)}건의 시설명을 표준 시설명으로 바꿈")
 
     def code_list(name):
         col = code_header.index(name) + 1
