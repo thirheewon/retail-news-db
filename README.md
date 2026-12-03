@@ -6,7 +6,7 @@
 
 - 결과 시트: [리테일 브랜드 동향 DB](https://docs.google.com/spreadsheets/d/1U5nagqqxw2IcCfjk-R1MnZOxq21oNrSB3af8eTE-pKI/edit)
 - 저장소: `thirheewon/retail-news-db` (공개)
-- 실행: GitHub Actions, 매일 오전 7시(한국 시간) 한 번 예약. 실제 시작은 30분~1시간 반 늦어지는 일이 흔하다. 오전 9시 출근 후 확인하는 운영 방식이라 이 시간을 유지한다. 12/2에 저녁 6시 실행을 넣었다가 뺐다(실패한 매체는 같은 실행 안에서 5분 뒤 재수집하고, 수집 범위가 최근 3일이라 다음 날 아침에 보충되므로 하루 한 번이면 충분)
+- 실행: GitHub Actions, 매일 오전 6시 17분(한국 시간) 한 번 예약. GitHub 예약은 늦게 시작하는 일이 흔하고 정각(0분)에 예약이 몰려 특히 늦다(12/3: 7시 예약이 약 1시간 40분 늦게 시작). 그래서 정각을 피하고, 늦어져도 오전 9시 출근 전에 끝나도록 앞당겼다. 12/2에 저녁 6시 실행을 넣었다가 뺐다(실패한 매체는 같은 실행 안에서 5분 뒤 재수집하고, 수집 범위가 최근 3일이라 다음 날 아침에 보충되므로 하루 한 번이면 충분)
 
 ## 현재 상태 (2026-12-02 기준)
 
@@ -190,7 +190,7 @@ AI 분류: 그룹 / 매장 변동 / 상권 (/ 브랜드 등 틀린 칸)
 ## 구성 파일
 - `main.py`: 수집(RSS·뉴스 사이트맵·목록 페이지), 선별, 본문 추출, AI 분류, 중복 판단, 시트 기록
 - `requirements.txt`: feedparser, gspread, google-auth, google-genai, requests, trafilatura (lxml은 trafilatura와 함께 설치됨)
-- `.github/workflows/daily.yml`: 매일 22:00 UTC(한국 07:00) 실행 + 수동 실행 버튼(팝가만 실행 옵션)
+- `.github/workflows/daily.yml`: 매일 21:17 UTC(한국 06:17) 실행 + 수동 실행 버튼(팝가만 실행 옵션)
 - `.github/workflows/diagnose.yml`: 어패럴뉴스 접속 진단용 (수동 실행만)
 
 ## 설정 (GitHub Secrets)

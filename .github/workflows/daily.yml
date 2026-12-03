@@ -2,7 +2,8 @@ name: daily-news
 
 on:
   schedule:
-    - cron: "0 22 * * *"   # 매일 오전 7시(한국 시간). GitHub는 UTC 기준이라 22시로 적는다
+    - cron: "17 21 * * *"  # 매일 오전 6시 17분(한국 시간). GitHub는 UTC 기준이라 21시 17분으로 적는다.
+                           # 정각은 예약이 몰려 시작이 크게 늦어져서(12/3: 7시 예약이 8시 40분쯤 시작) 정각을 피했다
   workflow_dispatch:        # Actions 화면에서 직접 실행하는 버튼
     inputs:
       popga_only:
