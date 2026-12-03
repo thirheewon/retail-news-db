@@ -464,7 +464,17 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 - 상권 목록에 딱 맞는 곳이 없으면 가장 가까운 넓은 범주(기타 서울, 경기·인천, 부산, 기타 지방 등)를 고른다
 - location_type은 district를 정할 수 있고 매장·행사 장소가 하나로 특정될 때만 채운다
   (예: 칸·파리 등 해외 여러 도시의 쇼룸 참가 → district=해외, location_type="")
-- 상권은 정했고 본문에 쇼핑몰·백화점·아울렛 같은 입점 시설이 나오지 않는 오프라인 매장·행사 장소는 location_type을 "가두"로 적는다
+- 입지 유형 정의 (목록의 이름만 쓴다):
+  · 백화점: 백화점과 백화점 명품관 (더현대 서울, 롯데백화점 본점, 에비뉴엘 등)
+  · 복합쇼핑몰: 오피스·호텔·영화관·전시장 등과 함께 개발된 대형 몰 (스타필드, 롯데월드몰·롯데월드타워, 타임스퀘어, 파르나스몰, 코엑스몰, IFC몰, 아이파크몰, 롯데몰)
+  · 쇼핑몰: 그 밖의 쇼핑몰·상가·패션몰·역사 쇼핑몰 (롯데캐슬플라자, 두타몰, 해외 쇼핑몰)
+  · 아울렛: 프리미엄 아울렛·도심형 아울렛
+  · 마트: 대형마트·창고형 할인점 (이마트, 롯데마트, 홈플러스, 코스트코). 마트 안에 연 매장도 마트
+  · 가두: 입점 시설 없이 거리에 면한 매장·쇼룸·편집숍 (서순라길 쇼룸, 성수 플래그십 등)
+  · 기타: 판매 시설이 아닌 곳에서 연 매장·행사 (갤러리, 전시장, 컨벤션, 문화센터, 리조트)
+- 상권은 정했고 본문에 쇼핑몰·백화점·아울렛·마트 같은 입점 시설이 나오지 않는 오프라인 매장·행사 장소는 location_type을 "가두"로 적는다
+- 호텔·리조트·회사가 상품이나 사업을 소개하는 기사처럼 그 장소에서 일어난 일이 기사의 주제가 아니면 facility·district·location_type 모두 ""
+  (예: 호텔이 K푸드 상품과 한강 레저 상품을 강화 → 모두 "")
 - 상권은 같아도 매장·시설마다 입지 유형이 다르면 location_type만 ""
 - 시설이 있는 곳의 상권으로 판단한다. 헷갈리기 쉬운 예:
   더현대 서울 → 여의도 / 타임스퀘어·신세계 영등포 → 영등포 / 스타필드 코엑스몰·현대백화점 무역센터점 → 삼성·코엑스
@@ -680,6 +690,8 @@ FACILITY_ALIASES = []
 DISTRICT_NAMES = []
 # 표준 시설의 상권 (코드표 '시설 상권' 열). {표준 이름: 상권}. 팝가 상권을 시설 기준으로 고정할 때 쓴다
 FACILITY_DISTRICT = {}
+# 표준 시설의 입지 유형 (코드표 '시설 입지 유형' 열). {표준 이름: 입지 유형}. 같은 시설이 기사마다 다른 입지 유형으로 들어가는 것을 막는다
+FACILITY_LOC = {}
 
 
 def facility_key(name):
@@ -696,8 +708,10 @@ def load_facility_aliases(code_ws):
     names = code_ws.col_values(header.index("표준 시설명") + 1)[1:]
     aliases = code_ws.col_values(header.index("시설 별칭") + 1)[1:] if "시설 별칭" in header else []
     districts = code_ws.col_values(header.index("시설 상권") + 1)[1:] if "시설 상권" in header else []
+    locs = code_ws.col_values(header.index("시설 입지 유형") + 1)[1:] if "시설 입지 유형" in header else []
     pairs = []
     FACILITY_DISTRICT.clear()
+    FACILITY_LOC.clear()
     for k, std in enumerate(names):
         std = std.strip()
         if not std:
@@ -707,8 +721,10 @@ def load_facility_aliases(code_ws):
                 pairs.append((facility_key(a), std))
         if k < len(districts) and districts[k].strip():
             FACILITY_DISTRICT[std] = districts[k].strip()
+        if k < len(locs) and locs[k].strip():
+            FACILITY_LOC[std] = locs[k].strip()
     FACILITY_ALIASES[:] = sorted(pairs, key=lambda p: -len(p[0]))
-    print(f"[시설명] 표준 시설명 {len(set(s for _, s in pairs))}개, 별칭 {len(pairs)}개, 상권 지정 {len(FACILITY_DISTRICT)}개 읽음")
+    print(f"[시설명] 표준 시설명 {len(set(s for _, s in pairs))}개, 별칭 {len(pairs)}개, 상권 지정 {len(FACILITY_DISTRICT)}개, 입지 유형 지정 {len(FACILITY_LOC)}개 읽음")
 
 
 def std_facility(name):
@@ -752,6 +768,16 @@ def clean_brands(brands, facility):
             continue                 # 입점 장소(백화점·몰 등) 이름
         kept.append(b)
     return ", ".join(kept)
+
+
+def facility_place(facility, district, loc_type):
+    """시설명이 표준 시설 하나뿐이면 코드표에 지정한 상권·입지 유형으로 맞춘다 (지정이 없는 칸은 AI 값 유지).
+    시설이 여러 개면 상권·입지 유형 규칙(하나일 때만 적음)이 따로 있으므로 건드리지 않는다."""
+    facs = [f.strip() for f in (facility or "").split(",") if f.strip()]
+    if len(facs) == 1:
+        district = FACILITY_DISTRICT.get(facs[0], district)
+        loc_type = FACILITY_LOC.get(facs[0], loc_type)
+    return district, loc_type
 
 
 def fix_rules(group, change, district, loc_type):
@@ -1340,18 +1366,25 @@ def main():
     code_header = code_ws.row_values(1)
     load_facility_aliases(code_ws)
 
-    # 이미 쌓인 기사의 시설명도 표준 시설명 표로 통일 (코드표에 별칭을 더하면 다음 실행에 반영된다)
-    fac_col = ARTICLE_COLUMNS.index("시설명")
-    fac_letter = chr(ord("A") + fac_col)
-    restd = []
+    # 이미 쌓인 기사의 시설명도 표준 시설명 표로 통일하고, 표준 시설 하나만 다루는 기사는 코드표의 상권·입지 유형으로 맞춘다
+    # (코드표에 별칭·시설 상권·시설 입지 유형을 더하면 다음 실행에 과거 행까지 반영된다)
+    fac_col, dist_col, loc_col = (ARTICLE_COLUMNS.index(c) for c in ("시설명", "상권", "입지 유형"))
+    letter = lambda c: chr(ord("A") + c)
+    restd, n_place = [], 0
     for r, row in enumerate(existing[1:], start=2):
-        if len(row) > fac_col and row[fac_col]:
-            new = clean_facility(row[fac_col])
-            if new != row[fac_col]:
-                restd.append({"range": f"{fac_letter}{r}", "values": [[new]]})
+        row = row + [""] * (len(ARTICLE_COLUMNS) - len(row))
+        if not row[fac_col]:
+            continue
+        new = clean_facility(row[fac_col])
+        if new != row[fac_col]:
+            restd.append({"range": f"{letter(fac_col)}{r}", "values": [[new]]})
+        dist, loc = facility_place(new, row[dist_col], row[loc_col])
+        if (dist, loc) != (row[dist_col], row[loc_col]):
+            restd.append({"range": f"{letter(dist_col)}{r}:{letter(loc_col)}{r}", "values": [[dist, loc]]})
+            n_place += 1
     if restd:
         art_ws.batch_update(restd, value_input_option="USER_ENTERED")
-        print(f"[시설명] 전체 기사 {len(restd)}건의 시설명을 표준 시설명으로 바꿈")
+        print(f"[시설명] 전체 기사 시설명·장소 {len(restd)}칸 수정 (상권·입지 유형을 코드표에 맞춘 기사 {n_place}건)")
 
     def code_list(name):
         col = code_header.index(name) + 1
@@ -1480,6 +1513,7 @@ def main():
             brands = clean_brands(r.get("brands", ""), facility)
             district = r.get("district") if r.get("district") in districts else ""
             loc_type = r.get("location_type") if r.get("location_type") in loc_types else ""
+            district, loc_type = facility_place(facility, district, loc_type)
             change, loc_type = fix_rules(group, change, district, loc_type)
             # 정확도 기록용: 어떤 모델이 어떻게 분류했는지 남긴다
             print(f"  - ({used}) {group} / {change} / {district or '-'} | [{it['media']}] {it['title']}")
