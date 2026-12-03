@@ -837,7 +837,8 @@ def open_sheet():
 POPGA_TAB = "팝업(팝가)"
 # '팝업(팝가)' 탭 열 순서 (A~M). L(운영 일수)·M(상태)은 행마다 수식을 넣는다 (popga_formulas).
 # 머리글 한 칸의 ARRAYFORMULA로 계산하면 엑셀로 내려받을 때 수식이 지워져서 행별 수식으로 바꿨다.
-POPGA_COLUMNS = ["팝업명", "브랜드", "소개", "카테고리(원본)", "패션", "시설명", "층", "상권", "주소", "시작일", "종료일"]
+# '지역'은 주소의 시도 + 시·군·구(예: 서울 성동구, 경기 수원시 팔달구). '팝업 지역별' 탭이 이 값으로 묶어 보여 준다 (12/3 추가)
+POPGA_COLUMNS = ["팝업명", "브랜드", "소개", "카테고리(원본)", "패션", "시설명", "층", "상권", "지역", "주소", "시작일", "종료일"]
 
 
 def popga_formulas(r):
@@ -1047,6 +1048,32 @@ def popga_clean_facility(name, districts=()):
     return name
 
 
+# 주소의 시도 표기를 짧게 통일 (서울특별시 → 서울, 경기도 → 경기 등)
+SIDO_SHORT = {"서울특별시": "서울", "부산광역시": "부산", "대구광역시": "대구", "인천광역시": "인천", "광주광역시": "광주",
+              "대전광역시": "대전", "울산광역시": "울산", "세종특별자치시": "세종", "경기도": "경기", "강원도": "강원",
+              "강원특별자치도": "강원", "충청북도": "충북", "충청남도": "충남", "전라북도": "전북", "전북특별자치도": "전북",
+              "전라남도": "전남", "경상북도": "경북", "경상남도": "경남", "제주특별자치도": "제주"}
+
+
+def popga_area(address):
+    """주소에서 지역(시도 + 구)을 뽑는다. 구가 있으면 구까지, 없으면 시·군까지.
+    '서울 성동구 뚝섬로 …' → '서울 성동구', '경기 수원시 팔달구 …' → '경기 수원시 팔달구', '경기 파주시 문발로 …' → '경기 파주시'"""
+    words = (address or "").split()
+    if not words:
+        return ""
+    out = [SIDO_SHORT.get(words[0], words[0])]
+    if out[0] not in SIDO_SHORT.values():
+        return ""   # 시도 없이 도로명만 있는 주소('연무장길 35')는 지역을 정하지 않는다
+    for w in words[1:3]:
+        if re.fullmatch(r"\S+[시군구]", w):
+            out.append(w)
+            if w.endswith("구"):
+                break
+        else:
+            break
+    return " ".join(out)
+
+
 # 주소 첫 단어(시도) → 상권. 서울은 상권을 시설·동으로 나눠야 해서 여기서 정하지 않는다
 REGION_DISTRICT = {"경기": "경기·인천", "인천": "경기·인천", "부산": "부산", "대구": "대구"}
 
@@ -1145,6 +1172,7 @@ def popga_row(it, brands, district, ai_facility="", summary=""):
         facility,
         floor,
         district,
+        popga_area(it.get("address")),
         it.get("address") or "",
         it.get("openDate") or "",
         it.get("closeDate") or "",   # '추후 공지'면 비어 있다 (상태 수식이 '운영중'으로 본다)
@@ -1276,9 +1304,12 @@ def run_popga(sh, districts, brand_text):
 
         # 2-2) 기존 행 시설명·상권을 다시 맞춤 (코드표 표준 시설명·별칭·시설 상권을 고치면 다음 실행에 과거 행까지 반영된다)
         #      시설명: 주소·안내 문구는 비우고 표준 이름으로 통일 / 상권: 서울 밖은 주소 시도, 서울은 표준 시설의 지정 상권
-        fcol, dcol, acol = (POPGA_COLUMNS.index(c) for c in ("시설명", "상권", "주소"))
+        fcol, dcol, acol, gcol = (POPGA_COLUMNS.index(c) for c in ("시설명", "상권", "주소", "지역"))
         restd, fixed_fac, fixed_dist = [], 0, 0
         for _, (r, row, _) in row_of.items():
+            area = popga_area(row[acol])
+            if area != row[gcol]:
+                restd.append({"range": f"{popga_col('지역')}{r}", "values": [[area]]})
             fac = popga_clean_facility(row[fcol], districts) if row[fcol] else ""
             dist = popga_district(row[acol], fac, row[dcol])
             if fac != row[fcol]:
