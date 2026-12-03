@@ -473,15 +473,18 @@ EXHAUSTED = set()
 # 모델별 혼잡(503) 횟수
 BUSY = {}
 # 한 모델이 이번 실행에서 이 횟수만큼 혼잡하면 더 쓰지 않는다
-BUSY_LIMIT = 4
+BUSY_LIMIT = 3
 # 후보 모델이 모두 혼잡할 때 다음 바퀴 전 대기(초)
-BUSY_WAIT = 120
-BUSY_ROUNDS = 3   # 후보가 모두 혼잡(503)하면 BUSY_WAIT초 쉬고 다시 도는 횟수 (12/3 아침 7시대에 Flash 전부 혼잡)
+BUSY_WAIT = 60
+BUSY_ROUNDS = 2   # 후보가 모두 혼잡(503)하면 BUSY_WAIT초 쉬고 한 바퀴 더. 혼잡으로 실패한 요청도 하루 한도에서 깎이므로
+                  # (12/3 AI Studio 확인: 성공 0회인 3.8 Flash가 8/20) 오래 버티지 않고 다음 실행에 넘긴다
 
 # 정식 모델 이름만 쓴다. omni·preview·image 같은 변형은 무료 한도가 없거나 용도가 달라 제외
 # 'Gemini 3 Flash'처럼 API 이름에 -preview가 붙은 Flash도 후보에 넣되, 정식 모델 뒤에 둔다
 FLASH_NAME = re.compile(r"^gemini-(\d+(?:\.\d+)?)-flash(-preview)?$")
 LITE_NAME = re.compile(r"^gemini-(\d+(?:\.\d+)?)-flash-lite$")
+# 다른 모델의 별칭이라 한도를 같이 쓰는 이름. 후보에서 뺀다 (별칭으로 다시 요청하면 같은 한도만 한 번 더 깎인다)
+MODEL_ALIASES = {"gemini-3.7-flash": "gemini-3.8-flash", "gemini-3.5-flash": "gemini-3.6-flash"}
 
 
 def pick_models(client):
@@ -497,6 +500,8 @@ def pick_models(client):
         if "flash" in name:
             seen.append(name)
         if actions and "generateContent" not in actions:
+            continue
+        if name in MODEL_ALIASES:
             continue
         if (v := FLASH_NAME.match(name)):
             full.append(((v[2] is None, float(v[1])), name))
