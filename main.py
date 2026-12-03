@@ -475,6 +475,8 @@ EXHAUSTED = set()
 BUSY = {}
 # 한 모델이 이번 실행에서 이 횟수만큼 혼잡하면 더 쓰지 않는다
 BUSY_LIMIT = 3
+# Lite 요청 사이 대기(초). Lite 분당 한도는 15회라 5초 간격(분당 12회)이면 걸리지 않는다
+LITE_INTERVAL = 5
 # 후보 모델이 모두 혼잡할 때 다음 바퀴 전 대기(초)
 BUSY_WAIT = 60
 BUSY_ROUNDS = 2   # 후보가 모두 혼잡(503)하면 BUSY_WAIT초 쉬고 한 바퀴 더. 혼잡으로 실패한 요청도 하루 한도에서 깎이므로
@@ -490,7 +492,7 @@ MODEL_ALIASES = {"gemini-3.7-flash": "gemini-3.8-flash", "gemini-3.5-flash": "ge
 
 def pick_models(client):
     """이 API 키로 쓸 수 있는 모델을 조회해 용도별 후보 목록 두 개를 돌려준다. 최신 버전부터.
-    - 선별용: Flash Lite 먼저(하루 한도가 넉넉함), 그다음 Flash
+    - 선별용: Flash Lite만 (하루 한도가 넉넉함. Flash 한도는 분류에 남겨 둔다)
     - 분류용: Flash만 (Lite는 분류 규칙을 잘 지키지 못해 쓰지 않는다)"""
     if GEMINI_MODEL:
         return [GEMINI_MODEL], [GEMINI_MODEL]
@@ -511,8 +513,11 @@ def pick_models(client):
     lite = [n for _, n in sorted(lite, reverse=True)]
     full = [n for _, n in sorted(full, reverse=True)]
     print(f"[모델 목록] 이 키로 보이는 Flash 계열 전체: {sorted(seen)}")
-    print(f"[모델 후보] 선별용 {(lite + full)[:4]} / 분류용 {full}")
-    return lite + full, full
+    # 선별·팝가 정리는 Lite만 쓴다. Lite가 분당 한도(15회)에 걸렸을 때 Flash로 넘어가면
+    # 분류에 쓸 Flash 하루 한도(20회)를 깎아 먹는다 (12/2 팝가 정리에서 실제로 3.8 Flash를 씀)
+    screen_models = lite or full
+    print(f"[모델 후보] 선별용 {screen_models} / 분류용 {full}")
+    return screen_models, full
 
 
 def retry_seconds(msg):
@@ -598,7 +603,7 @@ def screen(client, models, items):
         data, _ = ask_ai(client, models, SCREEN_PROMPT.format(articles="\n".join(lines)), "1차 선별")
         if isinstance(data, list):
             keep |= {start + i for i in data if isinstance(i, int) and 0 <= i < len(batch)}
-        time.sleep(3)
+        time.sleep(LITE_INTERVAL)
     return keep
 
 
@@ -1000,7 +1005,7 @@ def popga_ai(items, districts, brand_text):
                 out[batch[d["idx"]]["id"]] = (str(d.get("brands") or "").strip(), district,
                                               str(d.get("facility") or "").strip(),
                                               str(d.get("summary") or "").strip())
-        time.sleep(3)
+        time.sleep(LITE_INTERVAL)
     return out
 
 
