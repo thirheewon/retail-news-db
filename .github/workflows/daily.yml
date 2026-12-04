@@ -2,9 +2,13 @@ name: daily-news
 
 on:
   schedule:
-    - cron: "30 8 * * *"   # 매일 오후 5시 30분(한국 시간). GitHub는 UTC 기준이라 8시 30분으로 적는다.
-                           # Gemini 하루 한도가 오후 5시에 초기화된 직후이고, 미국 새벽이라 AI 혼잡(503)이 덜할 것으로 보고 옮겼다.
-                           # (12/3 오전 9~10시에 Flash가 계속 혼잡. 정각은 GitHub 예약이 몰려 늦게 시작해서 피했다)
+    # 하루 두 번 (한국 시간 13:47, 16:23). GitHub는 UTC 기준이라 9시간을 뺀 값으로 적는다.
+    # 시간대 근거 (12/4): 실행 기록상 한국 오후 3~6시 실행은 분류가 됐고, 오전 8~10시·저녁 8시 실행은 503으로 전부 실패.
+    #   한국 오후는 미국 밤·유럽 새벽~오전이라 전 세계 사용량이 낮은 시간대로 본다. 표본이 적어 확정은 아니다.
+    # 두 번째 실행은 첫 실행이 503으로 보류한 기사를 다시 분류하는 예비 기회다.
+    # 정각·30분은 GitHub 예약이 몰려 늦게 시작하므로 피했다 (12/3 17:30 예약이 19:58에 시작).
+    - cron: "47 4 * * *"
+    - cron: "23 7 * * *"
   workflow_dispatch:        # Actions 화면에서 직접 실행하는 버튼
     inputs:
       popga_only:
@@ -13,9 +17,15 @@ on:
         options: ["아니오", "예"]
         default: "아니오"
 
+# 앞 실행이 503 재시도로 길어져도 다음 실행과 겹치지 않게 차례로 돌린다
+concurrency:
+  group: daily-news
+  cancel-in-progress: false
+
 jobs:
   run:
     runs-on: ubuntu-latest
+    timeout-minutes: 150   # 분류 혼잡 대기 최대 75분 + 수집·팝가 정리 시간
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

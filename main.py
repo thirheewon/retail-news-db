@@ -519,10 +519,18 @@ BUSY = {}
 BUSY_LIMIT = 3
 # Lite 요청 사이 대기(초). Lite 분당 한도는 15회라 5초 간격(분당 12회)이면 걸리지 않는다
 LITE_INTERVAL = 5
-# 후보 모델이 모두 혼잡할 때 다음 바퀴 전 대기(초)
+# 후보 모델이 모두 혼잡할 때 다음 바퀴 전 대기(초). 선별(Lite)용
 BUSY_WAIT = 60
-BUSY_ROUNDS = 2   # 후보가 모두 혼잡(503)하면 BUSY_WAIT초 쉬고 한 바퀴 더. 혼잡으로 실패한 요청도 하루 한도에서 깎이므로
-                  # (12/3 AI Studio 확인: 성공 0회인 3.8 Flash가 8/20) 오래 버티지 않고 다음 실행에 넘긴다
+BUSY_ROUNDS = 2   # 선별: 후보가 모두 혼잡(503)하면 BUSY_WAIT초 쉬고 한 바퀴 더
+# 분류(Flash)는 503이 나면 길고 드물게 다시 시도한다 (12/4).
+# 503은 Google 서버가 순간적으로 요청을 다 못 받아서 나는 것이라, 1~2분 안에 몇 번 더 보내도 소용이 없고
+# 실패한 요청도 하루 한도(Flash 20회)에서 깎인다. 그래서 5·10·20·30분을 기다리며 매번 모델 하나에 1회씩만 보낸다.
+# 이렇게 해도 안 되면 이번 실행의 분류는 멈추고 남은 기사는 보류로 넘긴다 (다음 예약 실행이 다시 분류).
+CLASSIFY_BUSY_WAITS = [5 * 60, 10 * 60, 20 * 60, 30 * 60]
+# 한 실행에서 분류 혼잡으로 기다리는 시간의 합계 상한(초). 넘으면 더 기다리지 않는다
+CLASSIFY_BUSY_BUDGET = 75 * 60
+CLASSIFY_WAITED = 0       # 이번 실행에서 분류 혼잡으로 이미 기다린 시간(초)
+CLASSIFY_STALLED = False  # 긴 재시도까지 모두 실패하면 True. 남은 묶음은 바로 보류
 
 # 정식 모델 이름만 쓴다. omni·preview·image 같은 변형은 무료 한도가 없거나 용도가 달라 제외
 # 'Gemini 3 Flash'처럼 API 이름에 -preview가 붙은 Flash도 후보에 넣되, 정식 모델 뒤에 둔다
@@ -568,8 +576,9 @@ def retry_seconds(msg):
     return min(int(float(m[1])) + 3, 90) if m else 60
 
 
-def try_model(client, model, prompt, label):
-    """모델 하나에 요청한다. 성공하면 JSON 답, 실패하면 None과 실패 종류("busy" 또는 "other")."""
+def try_model(client, model, prompt, label, busy_limit=True):
+    """모델 하나에 요청한다. 성공하면 JSON 답, 실패하면 None과 실패 종류("busy" 또는 "other").
+    busy_limit=False면 혼잡이 반복돼도 모델을 빼지 않는다 (분류의 긴 재시도에서 씀)."""
     for attempt in range(2):
         try:
             resp = client.models.generate_content(
@@ -602,7 +611,7 @@ def try_model(client, model, prompt, label):
                 return None, "other"
             if any(c in msg for c in ("503", "UNAVAILABLE")):
                 BUSY[model] = BUSY.get(model, 0) + 1
-                if BUSY[model] >= BUSY_LIMIT:
+                if busy_limit and BUSY[model] >= BUSY_LIMIT:
                     EXHAUSTED.add(model)
                     print(f"[혼잡 제외] {model}: {BUSY_LIMIT}번 혼잡해 이번 실행에서는 더 쓰지 않음")
                 return None, "busy"
@@ -610,12 +619,51 @@ def try_model(client, model, prompt, label):
     return None, "other"
 
 
-def ask_ai(client, models, prompt, label):
+def ask_ai(client, models, prompt, label, long_wait=False):
     """Gemini에게 지시문을 보내고 (JSON 답, 사용한 모델)을 돌려준다. 모두 실패하면 (None, None).
     - 후보 모델을 순서대로 시도한다
     - 일일 한도 초과·모델 없음: 이번 실행에서 그 모델 제외 / 분당 한도: 기다렸다가 같은 모델로 한 번 더
-    - 혼잡(503): 다음 모델로. 한 바퀴 동안 모두 혼잡했으면 잠시 기다렸다가 한 바퀴 더 돈다
+    - 혼잡(503), 선별: 다음 모델로. 한 바퀴 동안 모두 혼잡했으면 잠시 기다렸다가 한 바퀴 더 돈다
+    - 혼잡(503), 분류(long_wait=True): 한 바퀴가 모두 혼잡하면 CLASSIFY_BUSY_WAITS만큼 기다리며
+      매번 모델 하나에만 1회 보낸다 (모델을 번갈아 씀). 끝까지 안 되면 CLASSIFY_STALLED를 켠다
     성공한 모델이 맨 앞에 오도록 순서를 바꿔, 다음 요청도 그 모델부터 쓴다."""
+    global CLASSIFY_WAITED, CLASSIFY_STALLED
+
+    def success(model, data):
+        print(f"[{label}] {model}: 응답 {len(data)}건")
+        models.remove(model)
+        models.insert(0, model)
+        return data, model
+
+    if long_wait:
+        any_busy = False
+        for model in list(models):
+            if model in EXHAUSTED:
+                continue
+            data, fail = try_model(client, model, prompt, label, busy_limit=False)
+            if fail is None:
+                return success(model, data)
+            any_busy = any_busy or fail == "busy"
+        if not any_busy:
+            return None, None
+        for n, wait in enumerate(CLASSIFY_BUSY_WAITS):
+            alive = [m for m in models if m not in EXHAUSTED]
+            if not alive:
+                return None, None
+            if CLASSIFY_WAITED + wait > CLASSIFY_BUSY_BUDGET:
+                break
+            model = alive[n % len(alive)]
+            print(f"[대기] 분류 모델이 모두 혼잡. {wait // 60}분 기다린 뒤 {model}로 1회 다시 시도 "
+                  f"(이번 실행 누적 대기 {(CLASSIFY_WAITED + wait) // 60}분)")
+            time.sleep(wait)
+            CLASSIFY_WAITED += wait
+            data, fail = try_model(client, model, prompt, label, busy_limit=False)
+            if fail is None:
+                return success(model, data)
+        CLASSIFY_STALLED = True
+        print("[분류 중단] 긴 재시도까지 모두 혼잡. 남은 기사는 보류하고 다음 예약 실행에서 다시 분류")
+        return None, None
+
     for round_no in range(BUSY_ROUNDS):
         any_busy = False
         for model in list(models):
@@ -623,10 +671,7 @@ def ask_ai(client, models, prompt, label):
                 continue
             data, fail = try_model(client, model, prompt, label)
             if fail is None:
-                print(f"[{label}] {model}: 응답 {len(data)}건")
-                models.remove(model)
-                models.insert(0, model)
-                return data, model
+                return success(model, data)
             any_busy = any_busy or fail == "busy"
         if not any_busy or round_no == BUSY_ROUNDS - 1:
             break
@@ -664,7 +709,7 @@ def classify(client, models, items, groups, brand_text, districts, loc_types, ch
         articles="\n\n".join(lines),
         recent="\n".join(recent) or "(없음)",
     )
-    data, model = ask_ai(client, models, prompt, "AI 분류")
+    data, model = ask_ai(client, models, prompt, "AI 분류", long_wait=True)
     if not isinstance(data, list):
         return {}, None
     out = {}
@@ -1511,8 +1556,8 @@ def main():
     duplicates = []
     for start in range(0, len(candidates), BATCH_SIZE):
         batch = candidates[start:start + BATCH_SIZE]
-        if all(m in EXHAUSTED for m in classify_models):
-            # 분류용 Flash가 모두 일일 한도에 걸림. Lite로 넘어가지 않고 남은 기사는 다음 실행으로 미룬다
+        if CLASSIFY_STALLED or all(m in EXHAUSTED for m in classify_models):
+            # 분류용 Flash가 모두 일일 한도에 걸렸거나 긴 재시도까지 혼잡. Lite로 넘어가지 않고 남은 기사는 다음 실행으로 미룬다
             skipped += len(batch)
             continue
         result, used = classify(client, classify_models, batch, groups, brand_text, districts, loc_types, changes, recent)
