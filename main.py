@@ -1081,6 +1081,41 @@ POPGA_NOT_FACILITY = re.compile(
     r"|팝업\s*스토어$|팝업$)")                         # UGG 북촌 팝업스토어, 미리위크 팝업
 
 
+# 팝가에 상세 위치(시설명)가 없는 팝업이 약 14%(12/4: 577곳 중 80곳). 대부분 성수 등 가두 공간이라 팝가에 주소만 있다.
+# 이때 (1) 같은 주소의 다른 팝업에 적힌 시설명 → (2) 도로명 주소 괄호 안 건물명('(성수동2가, 한서빌딩)') 순으로 채운다 (12/4)
+POPGA_ADDR_FAC = {}   # 주소 키 → 시설명. run_popga가 기존 행으로 채운다
+NOT_BUILDING = re.compile(r"(아파트|빌라|주택|오피스텔)$")
+
+
+def popga_addr_key(address):
+    """같은 장소인지 비교하기 위한 주소 키. 괄호(동·건물명)와 시도 표기 차이, 띄어쓰기를 무시한다."""
+    a = re.sub(r"\s*\(.*\)\s*$", "", address or "").strip()
+    for long, short in SIDO_SHORT.items():
+        if a.startswith(long):
+            a = short + a[len(long):]
+    return re.sub(r"\s+", "", a)
+
+
+def popga_address_building(address):
+    """도로명 주소 끝 괄호의 건물명. '서울 성동구 연무장7길 16 (성수동2가, 한서빌딩)' → '한서빌딩'. 역·아파트 등은 뺀다."""
+    m = re.search(r"\(([^()]*)\)\s*$", address or "")
+    parts = [x.strip() for x in m.group(1).split(",")] if m else []
+    if len(parts) < 2:
+        return ""
+    name = parts[-1]
+    if POPGA_NOT_FACILITY.search(name) or NOT_BUILDING.search(name):
+        return ""
+    return name
+
+
+def popga_fallback_facility(address, districts=()):
+    """시설명이 비었을 때 주소로 채울 이름. 없으면 ''."""
+    known = POPGA_ADDR_FAC.get(popga_addr_key(address))
+    if known:
+        return known
+    return popga_clean_facility(popga_address_building(address), districts)
+
+
 def popga_clean_facility(name, districts=()):
     """시설명이 주소·안내 문구·팝업 이름이거나 상권 이름뿐이면 비운다. 아니면 표준 시설명으로 바꾼다."""
     name = (name or "").strip()
@@ -1206,6 +1241,13 @@ def popga_row(it, brands, district, ai_facility="", summary=""):
     facility, floor = popga_floor(it.get("addressDetail"))
     # AI가 정한 이름(없으면 규칙으로 나눈 이름)에서 주소·안내 문구를 걸러 내고 표준 시설명 표로 한 번 더 통일
     facility = popga_clean_facility(ai_facility or facility, DISTRICT_NAMES)
+    if not facility:
+        facility = popga_fallback_facility(it.get("address"), DISTRICT_NAMES)
+        if not facility:
+            # 팝가 데이터에 시설 이름이 다른 칸에 있는지 확인하기 위한 기록 (짧은 글자 값만)
+            extra = {k: v for k, v in it.items() if isinstance(v, str) and 0 < len(v) <= 40
+                     and k not in ("title", "address", "openDate", "closeDate", "type")}
+            print(f"[팝가 시설명 없음] {it.get('id')} {it.get('title', '')[:30]} | addressDetail={it.get('addressDetail')!r} | {extra}")
     district = popga_district(it.get("address"), facility, district)
     return [
         hyperlink(POPGA_PAGE.format(id=it["id"]), it.get("title", "")),
@@ -1329,6 +1371,17 @@ def run_popga(sh, districts):
             if old != new:
                 updates.append({"range": f"{popga_col('시작일')}{r}:{popga_col('종료일')}{r}", "values": [new]})
 
+        # 같은 주소의 기존 팝업 시설명 (시설명이 빈 새 팝업·기존 행을 채우는 데 씀)
+        fcol0, acol0 = POPGA_COLUMNS.index("시설명"), POPGA_COLUMNS.index("주소")
+        seen_fac = {}
+        for _, (r, row, _) in row_of.items():
+            fac = popga_clean_facility(row[fcol0], districts) if row[fcol0] else ""
+            if fac and row[acol0]:
+                seen_fac.setdefault(popga_addr_key(row[acol0]), {}).setdefault(fac, 0)
+                seen_fac[popga_addr_key(row[acol0])][fac] += 1
+        POPGA_ADDR_FAC.clear()
+        POPGA_ADDR_FAC.update({k: max(v, key=v.get) for k, v in seen_fac.items()})
+
         # 새 팝업 기록
         ai = popga_ai(new_items, districts)
         rows = [popga_row(it, *ai.get(it["id"], ("", "", "", ""))) for it in new_items]
@@ -1355,6 +1408,8 @@ def run_popga(sh, districts):
             if area != row[gcol]:
                 restd.append({"range": f"{popga_col('지역')}{r}", "values": [[area]]})
             fac = popga_clean_facility(row[fcol], districts) if row[fcol] else ""
+            if not fac:
+                fac = popga_fallback_facility(row[acol], districts)   # 같은 주소의 시설명 → 주소 괄호의 건물명
             dist = popga_district(row[acol], fac, row[dcol])
             if fac != row[fcol]:
                 restd.append({"range": f"{popga_col('시설명')}{r}", "values": [[fac]]})
