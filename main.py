@@ -391,7 +391,7 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
   · 여러 회사의 같은 움직임: 편의점들의 서비스 경쟁, 백화점들의 VIP 정책, 여러 브랜드의 일본 진출처럼 3곳 이상이 대등하게 나오는 흐름.
     한 브랜드가 주인공이고 다른 곳은 비교로만 나오면 트렌드가 아니라 그 주제의 그룹이다
   개점·출점과의 경계: 누가 어디에 열었는지를 전하는 기사는 개점·출점, 상권이 왜 바뀌는지를 분석하고 매장 개점은 그 근거로 나오는 기사는 트렌드
-- 기타: 위 어디에도 맞지 않음
+- 위 그룹 어디에도 맞지 않는 기사는 relevant=false로 답한다 ('기타' 그룹은 없다)
 
 매장 변동 정의 (이 값만 사용, 해당 없으면 ""):
 - 출점: 기사에서 특정 브랜드의 새 상설 매장이 열렸거나 열릴 예정이고, 본문에 그 매장의 위치나 시설이 나옴
@@ -1571,7 +1571,12 @@ def main():
                 duplicates.append((it, original))
                 exclude(it, f"중복: {original}")
                 continue
-            group = r.get("group") if r.get("group") in groups else "기타"
+            group = r.get("group")
+            if group not in groups:
+                # '기타' 그룹은 없앴다 (12/4). 맞는 그룹이 없으면 시트에 넣지 않고 제외 기록으로 보낸다
+                irrelevant.append(it)
+                exclude(it, f"무관 판정 (맞는 그룹 없음: {group or '-'})")
+                continue
             change = r.get("store_change") if r.get("store_change") in changes else ""
             facility = clean_facility(r.get("facility", ""))
             brands = clean_brands(r.get("brands", ""), facility)
