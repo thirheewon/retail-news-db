@@ -1226,50 +1226,6 @@ def popga_row(it, brands, district, ai_facility="", summary=""):
     ]
 
 
-REGION_VIEW_TAB = "팝업 지역별"
-REGION_VIEW_COLS = 12          # A~L
-REGION_LINE_GU = {"style": "SOLID_THICK", "colorStyle": {"rgbColor": {"red": 0.2, "green": 0.2, "blue": 0.2}}}
-REGION_LINE_DISTRICT = {"style": "SOLID", "colorStyle": {"rgbColor": {"red": 0.75, "green": 0.75, "blue": 0.75}}}
-
-
-def draw_region_lines(sh):
-    """'팝업 지역별' 탭에 구가 바뀌는 곳은 진한 줄, 같은 구 안에서 상권이 바뀌는 곳은 연한 줄을 긋는다 (12/4).
-    조건부 서식으로는 테두리를 그릴 수 없어 실행마다 코드가 다시 긋는다.
-    상태(운영중→운영예정→운영종료)가 날짜로 바뀌어도 행은 같은 구·상권 안에서만 움직이므로 실행 사이에 줄이 어긋나지 않는다."""
-    try:
-        ws = sh.worksheet(REGION_VIEW_TAB)
-        vals = ws.get("A2:H")               # 지역(A) ~ 상권(H). 수식 결과 값
-        n = len(vals)
-        sid = ws.id
-        last = max(n + 1, ws.row_count)
-        reqs = [{"updateBorders": {   # 이전 줄을 모두 지운다
-            "range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": last,
-                      "startColumnIndex": 0, "endColumnIndex": REGION_VIEW_COLS},
-            "bottom": {"style": "NONE"}, "innerHorizontal": {"style": "NONE"}}}]
-        gu_lines = dist_lines = 0
-        for i in range(n - 1):
-            cur = vals[i] + [""] * (8 - len(vals[i]))
-            nxt = vals[i + 1] + [""] * (8 - len(vals[i + 1]))
-            if not cur[0]:
-                break
-            if cur[0] != nxt[0]:
-                line = REGION_LINE_GU
-                gu_lines += 1
-            elif cur[7] != nxt[7]:
-                line = REGION_LINE_DISTRICT
-                dist_lines += 1
-            else:
-                continue
-            reqs.append({"updateBorders": {
-                "range": {"sheetId": sid, "startRowIndex": i + 1, "endRowIndex": i + 2,
-                          "startColumnIndex": 0, "endColumnIndex": REGION_VIEW_COLS},
-                "bottom": line}})
-        sh.batch_update({"requests": reqs})
-        print(f"[팝업 지역별] 구 구분선 {gu_lines}개, 상권 구분선 {dist_lines}개")
-    except Exception as e:
-        print(f"[팝업 지역별 오류] {type(e).__name__}: {e} (계속합니다)")
-
-
 def run_popga(sh, districts, brand_text):
     """팝가 팝업을 '팝업(팝가)' 탭에 쌓는다. 실패해도 기사 수집은 계속되도록, 오류는 기록만 하고 넘어간다.
     1) 사이트맵의 새 번호를 열어 팝업이면 추가
@@ -1525,7 +1481,6 @@ def main():
 
     # 팝가 팝업 일정 (실패해도 기사 수집은 계속한다)
     run_popga(sh, districts, brand_text)
-    draw_region_lines(sh)   # 팝가 행이 바뀐 뒤 '팝업 지역별' 구분선을 다시 긋는다
     if os.environ.get("POPGA_ONLY") == "예":
         print("[팝가만 실행] 기사 수집은 건너뜁니다")
         return
