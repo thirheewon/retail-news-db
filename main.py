@@ -41,7 +41,6 @@ ARTICLE_TAB = "전체 기사"
 # 그룹·매장 변동은 그룹 탭에는 표시되지 않지만, 탭 배치와 집계 수식의 기준이라 원본에는 남긴다.
 ARTICLE_COLUMNS = ["게재일", "매체", "제목", "그룹", "매장 변동", "브랜드", "운영사", "시설명", "상권", "입지 유형", "한 줄 요약"]
 TITLE_COL = ARTICLE_COLUMNS.index("제목")  # 중복 확인용 기사 링크가 들어 있는 열
-BRAND_TAB = "브랜드 마스터"
 # 1차 선별 제외·무관 판정·중복으로 시트에 넣지 않은 기사를 남기는 탭.
 # 여기 있는 링크는 다시 판단하지 않는다 (판단이 실행마다 뒤집히는 것을 막고 AI 사용량도 줄인다).
 # 잘못 빠진 기사가 있으면 이 탭에서 그 행을 지우면 다음 실행 때 다시 판단한다 (수집 기간 3일 안에서).
@@ -441,7 +440,7 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 - 플랫폼 안의 전문관·프로그램·기획전 이름(예: ○○랩, ○○관)은 브랜드가 아니다. 그 플랫폼 이름을 적는다
 - 기사에 나온 팝업을 여는 브랜드는 브랜드에 포함한다
 - 단, 유통사·유통 채널 자체가 기사의 주인공이면(예: 롯데마트가 신메뉴 출시, 이마트가 신규점 개점) 그 이름을 브랜드에 넣는다
-- 아래 '표준 브랜드명' 목록에 있으면 그 표기를 쓰고, 없으면 기사 표기를 쓴다
+- 브랜드명은 기사 표기를 쓴다
 
 시설명 규칙:
 - 기사가 그 매장·시설에서 일어난 일(개점·폐점·이전·팝업·행사)을 직접 다루면 그 이름을 모두 쉼표로 적는다. 개수 제한은 없다
@@ -496,9 +495,6 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 
 매장 변동 목록:
 {changes}
-
-표준 브랜드명 (별칭 포함):
-{brands}
 
 사용 가능한 그룹 이름:
 {groups}
@@ -696,7 +692,7 @@ def screen(client, models, items):
     return keep
 
 
-def classify(client, models, items, groups, brand_text, districts, loc_types, changes, recent):
+def classify(client, models, items, groups, districts, loc_types, changes, recent):
     """2단계: 본문을 읽고 그룹·매장 변동·브랜드·장소·요약을 채운다."""
     lines = []
     for i, it in enumerate(items):
@@ -707,7 +703,6 @@ def classify(client, models, items, groups, brand_text, districts, loc_types, ch
         districts=", ".join(districts),
         loc_types=", ".join(loc_types),
         changes=", ".join(changes),
-        brands=brand_text or "(아직 없음)",
         articles="\n\n".join(lines),
         recent="\n".join(recent) or "(없음)",
     )
@@ -938,7 +933,6 @@ POPGA_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리
   · 브랜드 행사의 모델·앰배서더 연예인은 넣지 않는다 (예: "MLB WINTER CITY: SAVE KARINA" → MLB)
   · 굿즈숍·편집숍·마켓이 여러 IP·브랜드를 모아 파는 팝업은 그 숍 이름만 쓴다
     (예: "마리페(MARIFE) 팝업 스토어"에 애니 IP 5개 → 마리페, "텐바이텐 만지작 스토어" → 텐바이텐)
-  · 아래 '표준 브랜드명' 목록에 있으면 그 표기를 쓴다
   · 영문 브랜드명은 원문 표기 그대로 쓴다 (예: YUZY → YUZY. 한글로 옮기지 않는다)
   · 도서전·전시·축제처럼 브랜드가 아닌 행사형 팝업은 주최 회사·브랜드가 제목·태그에 있으면 그 이름, 없으면 빈칸 ""
 - "facility": 입점 시설의 표준 이름. 입력의 '시설명'을 보고 같은 시설은 언제나 같은 표기로 쓴다
@@ -974,9 +968,6 @@ POPGA_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리
 
 표준 시설명 (이 목록에 있는 시설이면 반드시 이 표기를 쓴다):
 {facilities}
-
-표준 브랜드명 (별칭 포함):
-{brands}
 
 팝업 목록:
 {items}
@@ -1169,7 +1160,7 @@ def popga_text(item, limit=300):
     return best[:limit] if len(best) >= 20 else ""
 
 
-def popga_ai(items, districts, brand_text):
+def popga_ai(items, districts):
     """AI(Flash Lite)로 브랜드·상권·표준 시설명·소개를 정한다. 돌려주는 값: {팝가 번호: (브랜드, 상권, 시설명, 소개)}"""
     out = {}
     if not items:
@@ -1190,7 +1181,7 @@ def popga_ai(items, districts, brand_text):
                          f" / 카테고리: {', '.join(c.get('name', '') for c in it.get('categories') or []) or '-'}"
                          f" / 소개글: {popga_text(it) or '-'}")
         facilities = ", ".join(dict.fromkeys(s for _, s in FACILITY_ALIASES)) or "(없음)"
-        prompt = POPGA_PROMPT.format(districts=", ".join(districts), brands=brand_text or "(아직 없음)", facilities=facilities,
+        prompt = POPGA_PROMPT.format(districts=", ".join(districts), facilities=facilities,
                                      items="\n".join(lines))
         data, _ = ask_ai(client, screen_models, prompt, "팝가 정리")
         for d in data if isinstance(data, list) else []:
@@ -1226,7 +1217,7 @@ def popga_row(it, brands, district, ai_facility="", summary=""):
     ]
 
 
-def run_popga(sh, districts, brand_text):
+def run_popga(sh, districts):
     """팝가 팝업을 '팝업(팝가)' 탭에 쌓는다. 실패해도 기사 수집은 계속되도록, 오류는 기록만 하고 넘어간다.
     1) 사이트맵의 새 번호를 열어 팝업이면 추가
     2) 오픈 예정이거나 종료일이 비어 있는 기존 팝업은 다시 열어 날짜가 바뀌었으면 고침
@@ -1333,7 +1324,7 @@ def run_popga(sh, districts, brand_text):
                 updates.append({"range": f"{popga_col('시작일')}{r}:{popga_col('종료일')}{r}", "values": [new]})
 
         # 새 팝업 기록
-        ai = popga_ai(new_items, districts, brand_text)
+        ai = popga_ai(new_items, districts)
         rows = [popga_row(it, *ai.get(it["id"], ("", "", "", ""))) for it in new_items]
         if rows:
             first = len(existing) + 1
@@ -1390,7 +1381,7 @@ def run_popga(sh, districts, brand_text):
             if d:
                 refill_items.append(d)
                 refill_row[d["id"]] = r
-        filled = popga_ai(refill_items, districts, brand_text) if refill_items else {}
+        filled = popga_ai(refill_items, districts) if refill_items else {}
         last = chr(ord("A") + len(POPGA_COLUMNS) + 1)
         fills = [{"range": f"A{refill_row[it['id']]}:{last}{refill_row[it['id']]}",
                   "values": [popga_row(it, *filled[it["id"]]) + popga_formulas(refill_row[it["id"]])]}
@@ -1473,14 +1464,9 @@ def main():
     DISTRICT_NAMES[:] = districts
     loc_types = code_list("입지 유형")
     changes = code_list("매장 변동")
-    brand_rows = sh.worksheet(BRAND_TAB).get_all_values()[1:]
-    brand_text = "\n".join(
-        f"- {r[0]}" + (f" (별칭: {r[2]})" if len(r) > 2 and r[2] else "")
-        for r in brand_rows if r and r[0] and not r[0].startswith("예시")
-    )
 
     # 팝가 팝업 일정 (실패해도 기사 수집은 계속한다)
-    run_popga(sh, districts, brand_text)
+    run_popga(sh, districts)
     if os.environ.get("POPGA_ONLY") == "예":
         print("[팝가만 실행] 기사 수집은 건너뜁니다")
         return
@@ -1562,7 +1548,7 @@ def main():
             # 분류용 Flash가 모두 일일 한도에 걸렸거나 긴 재시도까지 혼잡. Lite로 넘어가지 않고 남은 기사는 다음 실행으로 미룬다
             skipped += len(batch)
             continue
-        result, used = classify(client, classify_models, batch, groups, brand_text, districts, loc_types, changes, recent)
+        result, used = classify(client, classify_models, batch, groups, districts, loc_types, changes, recent)
         accepted = set()  # 이 묶음에서 시트에 넣기로 한 기사 번호 (묶음 안 중복 판단용)
         for i, it in enumerate(batch):
             r = result.get(i)
