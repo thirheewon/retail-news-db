@@ -1461,12 +1461,26 @@ def run_popga(sh, districts):
     except Exception as e:
         print(f"[팝가 오류] {type(e).__name__}: {e} (기사 수집은 계속합니다)")
 
+ART_WS = None  # 실행 끝에 '전체 기사'를 정렬하려고 main()이 연 탭을 담아 둔다
+
+
+def sort_articles(ws):
+    """'전체 기사'를 게재일 최신순으로 정렬한다 (머리글 제외).
+    새 기사는 append_rows로 맨 아래에 붙으므로, 그대로 두면 탭 위쪽에 옛 기사가 남는다 (12/7).
+    시트의 정렬 기능(sortRange)을 쓰므로 제목 링크·드롭다운은 행과 함께 움직인다."""
+    last_col = chr(ord("A") + len(ARTICLE_COLUMNS) - 1)
+    ws.sort((ARTICLE_COLUMNS.index("게재일") + 1, "des"), range=f"A2:{last_col}{ws.row_count}")
+    print(f"[정렬] '{ARTICLE_TAB}' 게재일 최신순으로 정렬")
+
+
 def main():
+    global ART_WS
     today = datetime.now(KST).date()
     since = today - timedelta(days=LOOKBACK_DAYS)
 
     sh = open_sheet()
     art_ws = sh.worksheet(ARTICLE_TAB)
+    ART_WS = art_ws
 
     # 제목 칸에 =HYPERLINK("주소", "제목") 형태로 링크가 들어 있으므로, 수식 그대로 읽어 주소를 꺼낸다
     existing = art_ws.get_all_values(value_render_option="FORMULA")
@@ -1686,4 +1700,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        # 새 기사 없음·팝가만 실행·분류 실패로 일찍 끝나도 정렬은 한다. 정렬 오류가 원래 결과를 가리지 않게 따로 잡는다
+        if ART_WS is not None:
+            try:
+                sort_articles(ART_WS)
+            except Exception as e:
+                print(f"[정렬 실패] {e}")
