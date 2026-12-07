@@ -53,6 +53,7 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "")
 
 # 며칠 전 기사까지 볼지 (하루 한 번 실행하지만, 실패한 날을 대비해 여유를 둔다)
 LOOKBACK_DAYS = 3
+DUP_DAYS = 7         # 중복 판단 때 AI에게 보여 줄 시트 기사 범위(게재일 기준). 수집 범위(3일)와 따로 둔다 (12/7: 6일 차 중복을 놓친 사례)
 
 # 한 번에 AI에 보내는 기사 수. 무료 등급에서 먼저 걸리는 것은 분당 토큰이 아니라 일일 요청 수(모델당 20회)이고,
 # 혼잡(503)으로 실패한 요청도 한도에서 깎이므로 한 번에 많이 보내는 편이 낫다 (12/3에 5 → 10).
@@ -1469,7 +1470,7 @@ def main():
     # 제목 칸에 =HYPERLINK("주소", "제목") 형태로 링크가 들어 있으므로, 수식 그대로 읽어 주소를 꺼낸다
     existing = art_ws.get_all_values(value_render_option="FORMULA")
     seen_urls = set()
-    recent = []  # 중복 판단용: 수집 기간 안에 시트에 들어간 기사
+    recent = []  # 중복 판단용: 최근 DUP_DAYS일 안에 시트에 들어간 기사
     col = {name: i for i, name in enumerate(ARTICLE_COLUMNS)}
     for row in existing[1:]:
         if len(row) <= TITLE_COL:
@@ -1479,7 +1480,7 @@ def main():
             seen_urls.add(url)
         row = row + [""] * (len(ARTICLE_COLUMNS) - len(row))
         date = sheet_date(row[col["게재일"]]) if row[col["게재일"]] else None
-        if date and date >= since - timedelta(days=1):
+        if date and date >= today - timedelta(days=DUP_DAYS):
             recent.append((date, title, row[col["브랜드"]], row[col["한 줄 요약"]]))
     recent.sort(key=lambda r: r[0], reverse=True)
     recent = [recent_line(f"R{n}", d.isoformat(), t, b, s) for n, (d, t, b, s) in enumerate(recent[:300], 1)]
