@@ -906,17 +906,25 @@ def open_sheet():
 #      (공연·전시도 같은 번호 체계라 열어 봐야 구분된다)
 # 마지막으로 확인한 번호는 '코드표' 탭의 '팝가 기록' 칸에 적어 둔다 (popga_cells).
 POPGA_TAB = "팝업(팝가)"
-# '팝업(팝가)' 탭 열 순서 (A~M). L(운영 일수)·M(상태)은 행마다 수식을 넣는다 (popga_formulas).
+# '팝업(팝가)' 탭 열 순서 (A~O). N(운영 일수)·O(상태)는 행마다 수식을 넣는다 (popga_formulas).
+# '등록일'(12/14 추가)은 팝가 사이트에 팝업이 올라온 날(팝가 데이터의 createdAt, 한국 시간)이다. 우리 시트에 들어온 날이 아니다.
 # 머리글 한 칸의 ARRAYFORMULA로 계산하면 엑셀로 내려받을 때 수식이 지워져서 행별 수식으로 바꿨다.
 # '지역'은 주소의 시도 + 시·군·구(예: 서울 성동구, 경기 수원시 팔달구). '팝업 지역별' 탭이 이 값으로 묶어 보여 준다 (12/3 추가)
-POPGA_COLUMNS = ["팝업명", "브랜드", "소개", "카테고리(원본)", "패션", "시설명", "층", "상권", "지역", "주소", "시작일", "종료일"]
+POPGA_COLUMNS = ["등록일", "팝업명", "브랜드", "소개", "카테고리(원본)", "패션", "시설명", "층", "상권", "지역", "주소", "시작일", "종료일"]
 
 
 def popga_formulas(r):
     """r행의 운영 일수·상태 수식 (구글 시트와 엑셀 모두에서 동작)"""
     s, e = f"${popga_col('시작일')}{r}", f"${popga_col('종료일')}{r}"
-    return [f'=IF(OR($A{r}="",{s}="",{e}=""),"",{e}-{s}+1)',
-            f'=IF(OR($A{r}="",{s}=""),"",IF(TODAY()<{s},"운영예정",IF(OR({e}="",TODAY()<={e}),"운영중","운영종료")))']
+    n = f"${popga_col('팝업명')}{r}"
+    return [f'=IF(OR({n}="",{s}="",{e}=""),"",{e}-{s}+1)',
+            f'=IF(OR({n}="",{s}=""),"",IF(TODAY()<{s},"운영예정",IF(OR({e}="",TODAY()<={e}),"운영중","운영종료")))']
+
+
+def popga_created(d):
+    """팝가 데이터의 createdAt('2026-12-10 13:32:26', 한국 시간)에서 날짜만. 없으면 빈칸"""
+    m = re.match(r"\d{4}-\d{2}-\d{2}", str((d or {}).get("createdAt") or ""))
+    return m.group(0) if m else ""
 
 
 def popga_col(name):
@@ -943,6 +951,7 @@ POPGA_DELAY = 3                   # 상세 페이지 요청 사이 대기(초). 
 POPGA_429_WAITS = [60, 120, 240]  # 429가 나면 이만큼(초) 쉬고 같은 번호를 다시 연다. 응답에 Retry-After가 더 길면 그만큼
 POPGA_SEED_MINUTES = 40           # 처음 채우기에 쓰는 최대 시간(분). 넘으면 남은 번호는 코드표에 남겨 다음 실행 때
 POPGA_MAX_FAILS = 5               # 상세 페이지가 연속으로 이만큼 실패하면 접속이 막힌 것으로 보고 그 단계를 멈춘다
+POPGA_CREATED_MAX = 50            # 등록일이 빈 기존 행을 다시 열어 채우는 예약 실행당 상한. '팝가만 실행'(수동)에서는 상한 없이 전부 (12/14)
 POPGA_REFILL_MAX = 150           # 소개가 빈 기존 행을 상세 페이지를 다시 열어 채우는 한 실행당 상한
 POPGA_FILL_LIMIT = 600            # 한 번에 AI로 브랜드·상권을 채우는 빈 행 수 상한
 # AI에 한 번에 보내는 팝업 수 (브랜드·상권 정리. 제목과 위치만 보내므로 크게 잡아도 된다)
@@ -1273,6 +1282,7 @@ def popga_row(it, brands, district, ai_facility="", summary=""):
             print(f"[팝가 시설명 없음] {it.get('id')} {it.get('title', '')[:30]} | addressDetail={it.get('addressDetail')!r} | {extra}")
     district = popga_district(it.get("address"), facility, district)
     return [
+        popga_created(it),
         hyperlink(POPGA_PAGE.format(id=it["id"]), it.get("title", "")),
         brands,
         summary,
@@ -1300,7 +1310,7 @@ def run_popga(sh, districts):
         row_of = {}
         for r, row in enumerate(existing[1:], start=2):
             row = row + [""] * (len(POPGA_COLUMNS) - len(row))
-            url, title = formula_title(row[0])
+            url, title = formula_title(row[POPGA_COLUMNS.index("팝업명")])
             m = re.search(r"/popup/(\d+)", url or "")
             if m:
                 row_of[int(m.group(1))] = (r, row, title)
@@ -1472,6 +1482,39 @@ def run_popga(sh, districts):
                  for it in refill_items if it["id"] in filled]
         if fills:
             ws.batch_update(fills, value_input_option="USER_ENTERED")
+
+        # 4) 등록일이 빈 기존 행: 상세 페이지를 다시 열어 createdAt을 채운다 (12/14 열 추가 때 기존 행 채우기용).
+        #    팝가에서 지워진 페이지는 날짜를 알 수 없어 '삭제됨'으로 적고 다시 열지 않는다
+        ccol = POPGA_COLUMNS.index("등록일")
+        need = [(spot_id, r) for spot_id, (r, row, _) in row_of.items() if not str(row[ccol]).strip()]
+        cap = None if os.environ.get("POPGA_ONLY") == "예" else POPGA_CREATED_MAX
+        if need:
+            print(f"[팝가] 등록일 빈 행 {len(need)}곳 중 {len(need) if cap is None else min(cap, len(need))}곳 확인 시작")
+        created, gone, fails = [], 0, 0
+        for n, (spot_id, r) in enumerate(need[:cap], 1):
+            if fails >= POPGA_MAX_FAILS:
+                print(f"[팝가 오류] 상세 페이지 {fails}번 연속 실패. 등록일 채우기를 멈춤 (남은 행은 다음 실행 때)")
+                break
+            try:
+                d = popga_fetch(spot_id)
+                fails = 0
+            except Exception as e:
+                fails += 1
+                print(f"[팝가 상세 실패] {spot_id}: {e}")
+                continue
+            day = popga_created(d) if d else "삭제됨"
+            gone += day == "삭제됨"
+            if day:
+                created.append({"range": f"{popga_col('등록일')}{r}", "values": [[day]]})
+            if len(created) >= 100:   # 중간에 멈춰도 채운 만큼은 남도록 100곳마다 저장
+                ws.batch_update(created, value_input_option="USER_ENTERED")
+                created = []
+                print(f"[팝가] 등록일 {n}곳 확인")
+            time.sleep(POPGA_DELAY)
+        if created:
+            ws.batch_update(created, value_input_option="USER_ENTERED")
+        if need:
+            print(f"[팝가] 등록일 채우기 끝 (삭제된 페이지 {gone}곳은 '삭제됨')")
 
         missing = sum(1 for it in new_items if it["id"] not in ai)
         print(f"[팝가 완료] 새 팝업 {len(rows)}곳 추가 (AI 정리 실패 {missing}곳은 브랜드·상권 빈칸), "
