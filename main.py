@@ -1485,9 +1485,19 @@ ART_WS = None  # 실행 끝에 '전체 기사'를 정렬하려고 main()이 연 
 def sort_articles(ws):
     """'전체 기사'를 게재일 최신순으로 정렬한다 (머리글 제외).
     새 기사는 append_rows로 맨 아래에 붙으므로, 그대로 두면 탭 위쪽에 옛 기사가 남는다 (12/7).
-    시트의 정렬 기능(sortRange)을 쓰므로 제목 링크·드롭다운은 행과 함께 움직인다."""
-    last_col = chr(ord("A") + len(ARTICLE_COLUMNS) - 1)
-    ws.sort((ARTICLE_COLUMNS.index("게재일") + 1, "des"), range=f"A2:{last_col}{ws.row_count}")
+    시트의 정렬 기능(sortRange)을 쓰므로 제목 링크·드롭다운은 행과 함께 움직인다.
+    12/11~12/13에 새 기사가 정렬되지 않고 맨 아래에 남았다 (12/14). 예전에는 범위 끝을
+    ws.row_count(탭을 연 순간의 행 수)로 잡아서, 그 뒤에 붙은 행이 범위 밖에 놓일 수 있었다.
+    이제 범위 끝(endRowIndex)을 아예 적지 않는다. 그러면 시트가 2행부터 탭 맨 끝까지 정렬한다."""
+    ws.spreadsheet.batch_update({"requests": [{"sortRange": {
+        "range": {
+            "sheetId": ws.id,
+            "startRowIndex": 1,  # 머리글(1행) 제외
+            "startColumnIndex": 0,
+            "endColumnIndex": len(ARTICLE_COLUMNS),
+        },
+        "sortSpecs": [{"dimensionIndex": ARTICLE_COLUMNS.index("게재일"), "sortOrder": "DESCENDING"}],
+    }}]})
     print(f"[정렬] '{ARTICLE_TAB}' 게재일 최신순으로 정렬")
 
 
