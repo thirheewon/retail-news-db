@@ -1788,7 +1788,7 @@ def main():
             loc_type = r.get("location_type") if r.get("location_type") in loc_types else ""
             district, loc_type = facility_place(facility, district, loc_type)
             group, change, loc_type = fix_rules(group, change, district, loc_type)
-            # 정확도 기록용: 어떤 모델이 어떻게 분류했는지 남긴다
+            # 실행 기록 확인용: 어떤 모델이 어떻게 분류했는지 로그에 남긴다 (제외·분류 사유를 따질 때 씀)
             print(f"  - ({used}) {group} / {change} / {district or '-'} | [{it['media']}] {it['title']}")
             # 열 순서는 시트 '전체 기사'와 같아야 한다 (ARTICLE_COLUMNS 참고)
             rows.append([
