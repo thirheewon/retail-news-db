@@ -38,7 +38,8 @@ sys.stdout.reconfigure(line_buffering=True)
 SHEET_ID = "1U5nagqqxw2IcCfjk-R1MnZOxq21oNrSB3af8eTE-pKI"
 ARTICLE_TAB = "전체 기사"
 # '전체 기사' 열 순서 (A~K). 시트 열을 바꾸면 여기와 main()의 rows.append 순서를 함께 바꾼다.
-# 그룹·매장 변동은 그룹 탭에는 표시되지 않지만, 탭 배치와 집계 수식의 기준이라 원본에는 남긴다.
+# 그룹은 탭 배치의 유일한 기준이다(기사 하나 = 그룹 탭 하나, 12/15). 매장 변동은 탭 배치에 쓰지 않고
+# '전체 기사'에서 출점·폐점 소식을 그룹과 관계없이 모아 볼 때 필터로 쓴다.
 ARTICLE_COLUMNS = ["게재일", "매체", "제목", "그룹", "매장 변동", "브랜드", "운영사", "시설명", "상권", "입지 유형", "한 줄 요약"]
 TITLE_COL = ARTICLE_COLUMNS.index("제목")  # 중복 확인용 기사 링크가 들어 있는 열
 # 1차 선별 제외·무관 판정·중복으로 시트에 넣지 않은 기사를 남기는 탭.
