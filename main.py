@@ -2,7 +2,7 @@
 리테일 브랜드 동향 DB 자동 수집기
 
 하루 한 번 실행되어 다음을 수행한다.
-1. 리테일·패션 매체 9곳에서 최근 기사 수집 (RSS, 뉴스 사이트맵, 목록 페이지)
+1. 리테일·패션 매체 9곳 + 신영 일일뉴스클리핑 리테일 섹션에서 최근 기사 수집 (RSS, 뉴스 사이트맵, 목록 페이지)
 2. 1차 선별: 키워드에 걸리면 통과, 안 걸리면 Gemini가 제목·요약을 보고 판단
 3. 기사 본문을 읽고 Gemini가 그룹·매장 변동·브랜드·장소·한 줄 요약을 채움
 4. 구글 시트 '전체 기사' 탭에 행 추가 (제목은 기사 링크로). 그룹 탭과 집계는 시트 수식이 자동으로 채운다
@@ -20,7 +20,7 @@ import re
 import sys
 import time
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import feedparser
 import gspread
@@ -84,6 +84,8 @@ RECOLLECT_WAIT = 300
 #   news_sitemap : 검색엔진용 뉴스 사이트맵 (최신 기사 제목·게재 시각이 들어 있어 RSS처럼 쓴다)
 #   hankyung     : 한국경제 섹션 목록 페이지
 #   fashioninsight: 패션인사이트 목록 페이지 (날짜가 없어 기사 페이지에서 읽는다)
+#   stibee_clipping: 신영 일일뉴스클리핑(스티비 뉴스레터). 여러 언론사 기사 링크 모음이라
+#                    매체 이름은 기사 주소로 정한다(MEDIA_BY_DOMAIN). 앞의 매체 이름은 실행 기록용
 SOURCES = [
     ("테넌트뉴스", "rss", "https://tnnews.co.kr/feed/"),
     ("리테일톡", "rss", "https://retailtalk.co.kr/rss/"),
@@ -96,6 +98,7 @@ SOURCES = [
     ("한국경제", "hankyung", "https://www.hankyung.com/industry/1216"),   # F&B·뷰티패션
     ("패션인사이트", "fashioninsight", "https://www.fi.co.kr/main/list.asp?SectionStr=News&page=1"),
     ("패션인사이트", "fashioninsight", "https://www.fi.co.kr/main/list.asp?SectionStr=News&page=2"),
+    ("신영 클리핑", "stibee_clipping", "https://shinyoung.stibee.com/"),   # 리테일 섹션만, 평일 오전 10시 발행 (12/16 추가)
     # 팝가(popga.co.kr)는 기사가 아니라 팝업 목록이라 아래 '4. 팝가'에서 따로 수집한다
 ]
 
@@ -236,11 +239,123 @@ def read_fashioninsight(media, url):
     return items
 
 
+# 신영 일일뉴스클리핑 (12/16 추가) -----------------------------------
+# 섹션(Capital Market, 정책·제도, 업계동향, 임대시장, 리테일, 데이터센터, 주거) 아래에
+# 기사 제목이 원문 링크로 걸려 있다. 요약·매체명은 없다.
+STIBEE_SECTIONS = ("리테일",)  # 가져올 섹션 (사용자 결정: 리테일만)
+# 섹션 제목으로 볼 글자 (띄어쓰기·기호를 뺀 소문자). 여기 있는 글자만 단독으로 나오면 섹션이 바뀐 것으로 본다
+STIBEE_HEADINGS = {
+    "capitalmarket": "Capital Market", "정책·제도": "정책·제도", "정책제도": "정책·제도",
+    "업계동향": "업계동향", "임대시장": "임대시장", "리테일": "리테일", "데이터센터": "데이터센터",
+    "주거": "주거", "오피스": "오피스", "물류": "물류", "호텔": "호텔", "개발": "개발", "해외": "해외",
+}
+STIBEE_MAX_ISSUES = 5  # 목록에서 열어 볼 최근 호 수 (그중 최근 LOOKBACK_DAYS일 안의 호만 읽는다)
+
+# 클리핑 기사의 매체 이름: 기사 주소의 도메인 → 매체 이름. 없는 도메인은 도메인을 그대로 적는다
+MEDIA_BY_DOMAIN = {
+    "biz.chosun.com": "조선비즈", "chosun.com": "조선일보", "newsis.com": "뉴시스", "hankyung.com": "한국경제",
+    "mk.co.kr": "매일경제", "sedaily.com": "서울경제", "edaily.co.kr": "이데일리", "mt.co.kr": "머니투데이",
+    "asiae.co.kr": "아시아경제", "fnnews.com": "파이낸셜뉴스", "heraldcorp.com": "헤럴드경제", "yna.co.kr": "연합뉴스",
+    "joongang.co.kr": "중앙일보", "donga.com": "동아일보", "hani.co.kr": "한겨레", "khan.co.kr": "경향신문",
+    "etnews.com": "전자신문", "dt.co.kr": "디지털타임스", "ajunews.com": "아주경제", "news1.kr": "뉴스1",
+    "newspim.com": "뉴스핌", "bizwatch.co.kr": "비즈워치", "thebell.co.kr": "더벨", "investchosun.com": "인베스트조선",
+    "inews24.com": "아이뉴스24", "ddaily.co.kr": "디지털데일리", "businesspost.co.kr": "비즈니스포스트",
+    "hankookilbo.com": "한국일보", "seoul.co.kr": "서울신문", "segye.com": "세계일보", "kmib.co.kr": "국민일보",
+    "munhwa.com": "문화일보", "nocutnews.co.kr": "노컷뉴스", "ytn.co.kr": "YTN", "sbs.co.kr": "SBS", "kbs.co.kr": "KBS",
+    "imbc.com": "MBC", "jtbc.co.kr": "JTBC", "mbn.co.kr": "MBN", "dailian.co.kr": "데일리안", "ebn.co.kr": "EBN",
+    "ceoscoredaily.com": "CEO스코어데일리", "wowtv.co.kr": "한국경제TV", "sentv.co.kr": "서울경제TV",
+    "bloter.net": "블로터", "newsway.co.kr": "뉴스웨이", "metroseoul.co.kr": "메트로신문", "viva100.com": "브릿지경제",
+    "econovill.com": "이코노믹리뷰", "ekn.kr": "에너지경제", "sisajournal-e.com": "시사저널e", "sisajournal.com": "시사저널",
+    "newdaily.co.kr": "뉴데일리", "pinpointnews.co.kr": "핀포인트뉴스", "consumernews.co.kr": "소비자가만드는신문",
+    "kizmom.hankyung.com": "한국경제", "magazine.hankyung.com": "한경비즈니스",
+    "apparelnews.co.kr": "어패럴뉴스", "fashionbiz.co.kr": "패션비즈", "ktnews.com": "한국섬유신문",
+    "tnnews.co.kr": "테넌트뉴스", "retailtalk.co.kr": "리테일톡", "fi.co.kr": "패션인사이트", "foodbank.co.kr": "식품외식경제",
+}
+
+
+def media_from_url(url):
+    host = urlparse(url).netloc.lower().split(":")[0]
+    for domain in sorted(MEDIA_BY_DOMAIN, key=len, reverse=True):
+        if host == domain or host.endswith("." + domain):
+            return MEDIA_BY_DOMAIN[domain]
+    return host.removeprefix("www.").removeprefix("m.")
+
+
+def heading_key(text):
+    return re.sub(r"[^\w·]", "", text).lower()
+
+
+def read_stibee_issue(issue_url, issue_date):
+    """클리핑 한 호에서 STIBEE_SECTIONS 섹션의 원문 기사 링크를 꺼낸다.
+    태그 이름에 기대지 않고, 페이지를 위에서부터 읽으며 섹션 제목 글자를 만나면 섹션을 바꾼다."""
+    doc = lxml_html.fromstring(get_page(issue_url).text)
+    section, items, seen = None, [], set()
+    for el in doc.iter():
+        if not isinstance(el.tag, str) or el.tag in ("script", "style"):
+            continue
+        if el.tag == "a":
+            if section not in STIBEE_SECTIONS:
+                continue
+            href = (el.get("href") or "").strip()
+            title = clean_text(el.text_content())
+            host = urlparse(href).netloc.lower()
+            if (not href.startswith("http") or len(title) < 8 or href in seen
+                    or any(x in host for x in ("stibee", "stib.ee", "shinyoung"))):
+                continue
+            seen.add(href)
+            it = make_item(media_from_url(href), title, href, "", None)  # 게재일은 원문 페이지에서 읽는다
+            it["fallback_date"] = issue_date  # 원문에서 날짜를 못 읽으면 클리핑 발행일
+            it["prescreened"] = True          # 사람이 리테일로 골라 둔 기사라 1차 선별을 건너뛴다 (사용자 결정)
+            items.append(it)
+            continue
+        if el.xpath("ancestor::a"):
+            continue
+        text = el.text_content().strip()
+        if 0 < len(text) <= 20 and heading_key(text) in STIBEE_HEADINGS:
+            section = STIBEE_HEADINGS[heading_key(text)]
+    return items
+
+
+def read_stibee_clipping(media, url):
+    """신영 일일뉴스클리핑 목록 페이지에서 최근 호(제목 '[신영/일일뉴스클리핑] 2026년 12월 16일')를 찾아 읽는다."""
+    doc = lxml_html.fromstring(get_page(url).text)
+    since = datetime.now(KST).date() - timedelta(days=LOOKBACK_DAYS)
+    issues = {}
+    for a in doc.xpath('//a[@href]'):
+        href = urljoin(url, a.get("href"))
+        if not re.search(r"/p/\d+", href):
+            continue
+        # 날짜가 링크 글자에 없으면 바로 위 칸들에서 찾는다
+        node, d = a, None
+        for _ in range(4):
+            d = re.search(r"(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일", node.text_content())
+            if d or node.getparent() is None:
+                break
+            node = node.getparent()
+        if d:
+            issues[href] = datetime(int(d[1]), int(d[2]), int(d[3])).date()
+    if not issues:
+        print(f"[신영 클리핑] 목록에서 호를 찾지 못했습니다 ({url})")
+        return []
+    recent = sorted(issues.items(), key=lambda x: x[1], reverse=True)[:STIBEE_MAX_ISSUES]
+    items = []
+    for issue_url, issue_date in recent:
+        if issue_date < since:
+            continue
+        got = read_stibee_issue(issue_url, issue_date)
+        print(f"[신영 클리핑] {issue_date} 호 {', '.join(STIBEE_SECTIONS)} 섹션 {len(got)}건 ({issue_url})"
+              + "".join(f"\n    - [{it['media']}] {it['title']}" for it in got))
+        items += got
+        time.sleep(2)
+    return items
+
+
 READERS = {
     "rss": read_rss,
     "news_sitemap": read_news_sitemap,
     "hankyung": read_hankyung,
     "fashioninsight": read_fashioninsight,
+    "stibee_clipping": read_stibee_clipping,
 }
 
 
@@ -284,11 +399,13 @@ def fetch_body(it):
     try:
         page = get_page(it["url"]).text
         if it["published"] is None:
-            it["published"] = page_date(page)
+            it["published"] = page_date(page) or it.get("fallback_date")
         text = trafilatura.extract(page, include_comments=False, include_tables=False) or ""
         return re.sub(r"\s+", " ", text).strip()[:BODY_LIMIT]
     except Exception as e:
         print(f"[본문 실패] {it['url']}: {e}")
+        if it["published"] is None:
+            it["published"] = it.get("fallback_date")
         return ""
 
 
@@ -1635,6 +1752,32 @@ def sort_articles(ws):
     print(f"[정렬] '{ARTICLE_TAB}' 게재일 최신순으로 정렬")
 
 
+MEDIA_CODE_ROWS = 300  # 매체 드롭다운이 읽는 코드표 범위 끝 행
+
+
+def add_media_codes(code_ws, code_header, names):
+    """신영 클리핑은 기사마다 매체가 달라 코드표 매체 목록에 없는 이름이 나온다.
+    '전체 기사' 매체 드롭다운과 맞도록 없는 이름을 목록 끝에 더한다 (12/16)."""
+    if "매체" not in code_header:
+        return
+    col = code_header.index("매체") + 1
+    have = code_ws.col_values(col)
+    new = sorted(n for n in names if n and n not in have)
+    if new:
+        code_ws.update(range_name=gspread.utils.rowcol_to_a1(len(have) + 1, col), values=[[n] for n in new])
+        print(f"[코드표] 매체 목록에 추가: {', '.join(new)}")
+        # '전체 기사' 매체 드롭다운은 코드표 F2:F20만 보고 있었다. 매체가 늘어나도 드롭다운에 보이도록 범위를 넓힌다
+        letter = gspread.utils.rowcol_to_a1(1, col).rstrip("1")
+        art = code_ws.spreadsheet.worksheet(ARTICLE_TAB)
+        code_ws.spreadsheet.batch_update({"requests": [{"setDataValidation": {
+            "range": {"sheetId": art.id, "startRowIndex": 1, "endRowIndex": art.row_count,
+                      "startColumnIndex": ARTICLE_COLUMNS.index("매체"), "endColumnIndex": ARTICLE_COLUMNS.index("매체") + 1},
+            "rule": {"condition": {"type": "ONE_OF_RANGE",
+                                   "values": [{"userEnteredValue": f"='{CODE_TAB}'!${letter}$2:${letter}${MEDIA_CODE_ROWS}"}]},
+                     "strict": False, "showCustomUi": True},
+        }}]})
+
+
 def main():
     global ART_WS
     today = datetime.now(KST).date()
@@ -1757,12 +1900,14 @@ def main():
         raise SystemExit("[중단] 분류에 쓸 Gemini Flash 모델을 찾지 못했습니다.")
 
     # 1단계 선별: 키워드에 걸린 기사는 바로 통과, 나머지는 AI가 제목·요약을 보고 판단
-    hits = [it for it in fresh if keyword_hit(it)]
-    others = [it for it in fresh if not keyword_hit(it)]
+    # 신영 클리핑 리테일 섹션 기사(prescreened)는 사람이 이미 골랐으므로 키워드 통과와 같이 바로 보낸다
+    passed = lambda it: it.get("prescreened") or keyword_hit(it)
+    hits = [it for it in fresh if passed(it)]
+    others = [it for it in fresh if not passed(it)]
     picked = screen(client, screen_models, others) if others else set()
     candidates = hits + [it for i, it in enumerate(others) if i in picked]
     dropped = [it for i, it in enumerate(others) if i not in picked]
-    print(f"[1차 선별] 키워드 통과 {len(hits)}건, AI 추가 통과 {len(picked)}건, 제외 {len(dropped)}건")
+    print(f"[1차 선별] 키워드·신영 클리핑 통과 {len(hits)}건, AI 추가 통과 {len(picked)}건, 제외 {len(dropped)}건")
     for it in dropped:
         print(f"  - 제외: [{it['media']}] {it['title']}")
         exclude(it, "1차 선별 제외")
@@ -1858,6 +2003,7 @@ def main():
         print(f"  - 중복(시트 제외): [{it['media']}] {it['title']}  ← 이미 있음: {original}")
     if rows:
         art_ws.append_rows(rows, value_input_option="USER_ENTERED", table_range="A1")
+        add_media_codes(code_ws, code_header, {row[1] for row in rows})  # 붙인 행까지 드롭다운이 덮이도록 추가 뒤에 부른다
     if excluded:
         ex_ws.append_rows(excluded, value_input_option="USER_ENTERED")
     print(f"[완료] 시트에 {len(rows)}건 추가, 무관 판정 {len(irrelevant)}건, 중복 {len(duplicates)}건, "
