@@ -42,7 +42,9 @@ ARTICLE_TAB = "전체 기사"
 # '전체 기사'에서 출점·폐점 소식을 그룹과 관계없이 모아 볼 때 필터로 쓴다.
 # 세부 유형(L열, 12/15)은 '제품·서비스·마케팅·행사' 그룹 안에서 기사가 어느 쪽인지 나눈다. 다른 그룹은 빈칸.
 # 기존 열이 밀리지 않도록 맨 끝에 붙였다 (다른 그룹 탭 수식은 A~K만 본다)
-ARTICLE_COLUMNS = ["게재일", "매체", "제목", "그룹", "매장 변동", "브랜드", "운영사", "시설명", "상권", "입지 유형", "한 줄 요약", "세부 유형"]
+# 팝가 대조(M열, 12/17)는 그룹이 팝업인 기사가 '팝업(팝가)'에 이미 있는 팝업을 소개만 하는지 표시한다('중복: 팝가 팝업명', 아니면 빈칸).
+# 분류 때가 아니라 실행 끝 match_popga()가 채운다
+ARTICLE_COLUMNS = ["게재일", "매체", "제목", "그룹", "매장 변동", "브랜드", "운영사", "시설명", "상권", "입지 유형", "한 줄 요약", "세부 유형", "팝가 대조"]
 TITLE_COL = ARTICLE_COLUMNS.index("제목")  # 중복 확인용 기사 링크가 들어 있는 열
 # 1차 선별 제외·무관 판정·중복으로 시트에 넣지 않은 기사를 남기는 탭.
 # 여기 있는 링크는 다시 판단하지 않는다 (판단이 실행마다 뒤집히는 것을 막고 AI 사용량도 줄인다).
@@ -1810,6 +1812,146 @@ def run_popga(sh, districts):
 ART_WS = None  # 실행 끝에 '전체 기사'를 정렬하려고 main()이 연 탭을 담아 둔다
 
 
+# ---------------------------------------------------------------
+# 5. 팝업 기사 ↔ 팝가 대조 (12/17 사용자 요청)
+# ---------------------------------------------------------------
+# '팝업' 탭에서 팝가에 이미 있는 팝업을 소개만 하는 기사를 아래로 내리려고, '전체 기사' M열 '팝가 대조'에
+# '중복: 팝가 팝업명'을 적는다. 빈칸은 팝가에 없는 팝업이거나, 팝가에 있어도 팝가에 없는 정보(성과 수치·브랜드 전략 등)가
+# 핵심인 기사다(사용자 결정: 이것도 새 정보로 본다).
+# 1) 코드가 후보를 고른다: 기사 게재일이 팝가 기간 근처이고, 브랜드가 겹치거나 같은 시설이거나 같은 상권에서 이름이 비슷한 팝가 행.
+#    (브랜드 글자만으로는 안 됨: 기사 '쿠테만테' / 팝가 '쿠테망트', 같은 롯데 잠실점의 미케네·캉골이 짝지어지는 문제)
+# 2) 후보가 있는 기사만 AI(Lite)가 같은 팝업인지, 팝가에 없는 새 정보가 핵심인지 판단한다.
+# 빈칸 행은 게재일부터 POPGA_MATCH_DAYS일 동안 실행마다 다시 대조한다(팝가 등록이 기사보다 늦을 수 있음). '중복'은 다시 보지 않는다.
+POPGA_MATCH_COL = "팝가 대조"
+POPGA_MATCH_DAYS = 14
+POPGA_MATCH_BATCH = 15     # AI 요청 한 번에 보내는 기사 수
+POPGA_MATCH_MAX_CANDS = 6  # 기사 하나에 보여 줄 팝가 후보 수
+
+POPGA_MATCH_PROMPT = """너는 리테일 기사와 팝업 목록(팝가)을 대조하는 보조다.
+각 기사에 대해 아래 팝가 후보 중 기사가 다루는 팝업과 '같은 팝업'이 있는지, 그리고 기사에 팝가에 없는 새 정보가 핵심인지 판단한다.
+
+같은 팝업: 같은 브랜드(표기가 조금 달라도 됨, 예: 쿠테만테=쿠테망트, NESS=네스)가 같은 장소에서 겹치는 기간에 여는 팝업.
+- 같은 시설·같은 기간이라도 브랜드가 다르면 다른 팝업이다 (예: 롯데백화점 잠실점의 미케네 팝업 ≠ 캉골 팝업)
+- 같은 브랜드라도 장소가 다르면 다른 팝업이다
+- 확실하지 않으면 같은 팝업이 아니다
+
+새 정보(new_info): 같은 팝업이 있을 때만 판단한다. 기사 제목·요약의 핵심이 팝가가 알려 주지 않는 정보면 true.
+- true: 팝업 성과(방문객·매출·완판·성료), 브랜드 실적·전략·사업 계획(예: '연매출 100억 정조준'), 첫 진출·유통 확대의 의미
+- false: 팝업을 연다는 소개, 기간·장소·상품·이벤트·포토존 안내
+
+답은 JSON 배열만. 기사마다 하나씩:
+[{{"idx": 0, "match": "P3", "new_info": false}}, {{"idx": 1, "match": "", "new_info": false}}]
+
+{articles}
+"""
+
+
+def popga_match_candidates(art, popga_rows):
+    """기사 하나(dict)에 대해 날짜·브랜드·시설·상권으로 팝가 후보를 고른다. 브랜드가 겹치는 행을 앞에 둔다."""
+    import difflib
+    d = art["date"]
+    bkeys = brand_keys(art["brands"]) | ({facility_key(art["title"])} if not art["brands"] else set())
+    fac = {std_facility(f.strip()) for f in art["facility"].split(",") if f.strip()}
+    strong, weak = [], []
+    for p in popga_rows:
+        start, end = p["start"], p["end"] or (p["start"] + timedelta(days=60) if p["start"] else None)
+        if not start or not (start - timedelta(days=30) <= d <= end + timedelta(days=14)):
+            continue
+        ptext = facility_key(p["name"] + p["brands"])
+        if any(k in ptext for k in bkeys) or any(k and k in bkeys for k in brand_keys(p["brands"])):
+            strong.append(p)
+        elif fac and p["facility"] and std_facility(p["facility"]) in fac:
+            weak.append(p)
+        elif art["district"] and art["district"] == p["district"] and any(
+                difflib.SequenceMatcher(None, k, pk).ratio() >= 0.5
+                for k in bkeys for pk in brand_keys(p["brands"]) | {facility_key(p["name"])}):
+            weak.append(p)
+    return (strong + weak)[:POPGA_MATCH_MAX_CANDS]
+
+
+def match_popga(art_ws):
+    """'전체 기사' 팝업 기사의 '팝가 대조' 칸을 채운다. 실패해도 다른 작업에 영향이 없게 호출하는 쪽에서 오류를 잡는다."""
+    sh = art_ws.spreadsheet
+    values = art_ws.get_all_values()
+    header = values[0] if values else []
+    col = ARTICLE_COLUMNS.index(POPGA_MATCH_COL)
+    letter = chr(ord("A") + col)
+    full = len(header) <= col or header[col] != POPGA_MATCH_COL
+    if full:
+        # 처음 실행: 머리글을 만들고 지난 팝업 기사까지 모두 대조한다
+        art_ws.update(range_name=f"{letter}1", values=[[POPGA_MATCH_COL]])
+        print(f"[팝가 대조] '{POPGA_MATCH_COL}' 열을 새로 만들고 지난 팝업 기사 전체를 대조")
+    today = datetime.now(KST).date()
+    c = {n: i for i, n in enumerate(ARTICLE_COLUMNS)}
+    updates, targets = [], []
+    for r, row in enumerate(values[1:], start=2):
+        row = row + [""] * (len(ARTICLE_COLUMNS) - len(row))
+        if row[c["그룹"]] != "팝업":
+            if row[col]:
+                updates.append({"range": f"{letter}{r}", "values": [[""]]})  # 그룹이 바뀐 행은 비운다
+            continue
+        if row[col]:
+            continue                 # 이미 '중복'으로 정한 행
+        d = sheet_date(row[c["게재일"]]) if row[c["게재일"]] else None
+        if not d or (not full and d < today - timedelta(days=POPGA_MATCH_DAYS)):
+            continue
+        targets.append({"row": r, "date": d, "title": row[c["제목"]], "brands": row[c["브랜드"]],
+                        "facility": row[c["시설명"]], "district": row[c["상권"]], "summary": row[c["한 줄 요약"]]})
+
+    pv = sh.worksheet(POPGA_TAB).get_all_values()
+    pc = {n: i for i, n in enumerate(pv[0])} if pv else {}
+    popga_rows = []
+    for row in pv[1:]:
+        row = row + [""] * (len(pv[0]) - len(row))
+        get = lambda n: row[pc[n]] if n in pc else ""
+        date = lambda n: sheet_date(get(n)) if re.match(r"\d", get(n)) else None
+        popga_rows.append({"name": get("팝업명"), "brands": get("브랜드"), "intro": get("소개"), "facility": get("시설명"),
+                           "floor": get("층"), "district": get("상권"), "start": date("시작일"), "end": date("종료일")})
+
+    asks = []
+    for t in targets:
+        cands = popga_match_candidates(t, popga_rows)
+        if cands:
+            asks.append((t, cands))
+    print(f"[팝가 대조] 대상 팝업 기사 {len(targets)}건, 팝가 후보가 있는 기사 {len(asks)}건")
+
+    if asks:
+        client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+        models, _ = pick_models(client)
+        n_dup = 0
+        for start in range(0, len(asks), POPGA_MATCH_BATCH):
+            batch = asks[start:start + POPGA_MATCH_BATCH]
+            blocks = []
+            for i, (t, cands) in enumerate(batch):
+                lines = [f"  P{k}: {p['name']} | 브랜드: {p['brands'] or '-'} | {p['facility'] or '-'} {p['floor']} ({p['district'] or '-'}) "
+                         f"| {p['start']}~{p['end'] or '미정'} | {p['intro'][:60]}" for k, p in enumerate(cands)]
+                blocks.append(f"[{i}] 기사 ({t['date']}) {t['title']}\n  브랜드: {t['brands'] or '-'} | 시설: {t['facility'] or '-'} "
+                              f"({t['district'] or '-'})\n  요약: {t['summary']}\n  팝가 후보:\n" + "\n".join(lines))
+            data, _ = ask_ai(client, models, POPGA_MATCH_PROMPT.format(articles="\n\n".join(blocks)), "팝가 대조")
+            if not isinstance(data, list):
+                print("[팝가 대조] AI 응답 실패, 이 묶음은 다음 실행에서 다시 대조")
+                continue
+            for d in data:
+                if not isinstance(d, dict) or not str(d.get("idx", "")).strip().isdigit():
+                    continue
+                i = int(str(d["idx"]).strip())
+                m = re.fullmatch(r"P(\d+)", str(d.get("match") or "").strip())
+                if i >= len(batch) or not m or int(m[1]) >= len(batch[i][1]):
+                    continue
+                t, cands = batch[i]
+                p = cands[int(m[1])]
+                if d.get("new_info") is True:
+                    print(f"  - 팝가에 있지만 새 정보: {t['title']}  ↔ {p['name']}")
+                    continue
+                updates.append({"range": f"{letter}{t['row']}", "values": [[f"중복: {p['name']}"]]})
+                n_dup += 1
+                print(f"  - 중복: {t['title']}  ↔ {p['name']}")
+            time.sleep(LITE_INTERVAL)
+        print(f"[팝가 대조] 중복 {n_dup}건 표시")
+    if updates:
+        art_ws.batch_update(updates, value_input_option="RAW")
+
+
 def sort_articles(ws):
     """'전체 기사'를 게재일 최신순으로 정렬한다 (머리글 제외).
     새 기사는 append_rows로 맨 아래에 붙으므로, 그대로 두면 탭 위쪽에 옛 기사가 남는다 (12/7).
@@ -2071,6 +2213,7 @@ def main():
                 loc_type,
                 r.get("summary", ""),
                 detail,
+                "",          # 팝가 대조: 실행 끝 match_popga()가 채운다
             ])
             row_items.append(it)
             accepted.add(i)
@@ -2108,6 +2251,11 @@ if __name__ == "__main__":
     finally:
         # 새 기사 없음·팝가만 실행·분류 실패로 일찍 끝나도 정렬은 한다. 정렬 오류가 원래 결과를 가리지 않게 따로 잡는다
         if ART_WS is not None:
+            # 팝업 기사 ↔ 팝가 대조 (12/17). 정렬 전에 한다(행 번호로 칸을 적기 때문). 실패해도 정렬은 한다
+            try:
+                match_popga(ART_WS)
+            except Exception as e:
+                print(f"[팝가 대조 실패] {e}")
             try:
                 sort_articles(ART_WS)
             except Exception as e:
