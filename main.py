@@ -669,12 +669,14 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
 - 입지 유형 정의 (목록의 이름만 쓴다):
   · 백화점: 백화점과 백화점 명품관 (더현대 서울, 롯데백화점 본점, 에비뉴엘 등)
   · 복합쇼핑몰: 오피스·호텔·영화관·전시장 등과 함께 개발된 대형 몰 (스타필드, 롯데월드몰·롯데월드타워, 타임스퀘어, 파르나스몰, 코엑스몰, IFC몰, 아이파크몰, 롯데몰)
-  · 쇼핑몰: 그 밖의 쇼핑몰·상가·패션몰·역사 쇼핑몰 (롯데캐슬플라자, 두타몰, 해외 쇼핑몰)
+  · 쇼핑몰: 그 밖의 쇼핑몰·상가·패션몰·역사 쇼핑몰 (롯데캐슬플라자, 두타몰, 해외 쇼핑몰).
+    이케아 매장처럼 한 브랜드가 대형 건물 전체를 쓰는 매장도 가두가 아니라 쇼핑몰 (예: 이케아 강동점 → 쇼핑몰)
   · 아울렛: 프리미엄 아울렛·도심형 아울렛
   · 마트: 대형마트·창고형 할인점 (이마트, 롯데마트, 홈플러스, 코스트코). 마트 안에 연 매장도 마트
   · 가두: 입점 시설 없이 거리에 면한 매장·쇼룸·편집숍 (서순라길 쇼룸, 성수 플래그십 등)
   · 기타: 판매 시설이 아닌 곳에서 연 매장·행사 (갤러리, 전시장, 컨벤션, 문화센터, 리조트)
 - 상권은 정했고 본문에 쇼핑몰·백화점·아울렛·마트 같은 입점 시설이 나오지 않는 오프라인 매장·행사 장소는 location_type을 "가두"로 적는다
+  (단 이케아처럼 대형 건물 전체를 쓰는 단독 매장은 "쇼핑몰")
 - 호텔·리조트·회사가 상품이나 사업을 소개하는 기사처럼 그 장소에서 일어난 일이 기사의 주제가 아니면 facility·district·location_type 모두 ""
   (예: 호텔이 K푸드 상품과 한강 레저 상품을 강화 → 모두 "")
 - 상권은 같아도 매장·시설마다 입지 유형이 다르면 location_type만 ""
@@ -935,6 +937,71 @@ def classify(client, models, items, groups, districts, loc_types, changes, recen
     return out, model
 
 
+# 2차 중복 확인 (12/17 사용자 요청). 분류 때 AI가 중복을 놓친 기사를 한 번 더 거른다.
+# 12/16 키크×대한항공 필로우디 기사가 테넌트뉴스(제목에 '키크' 없음)·패션비즈 두 건으로 들어간 사례.
+# 코드가 '이번에 넣을 기사'와 '그보다 먼저 있던 기사(최근 7일 시트 기사 + 이번 실행에서 먼저 넣은 기사)' 중
+# 브랜드가 하나라도 겹치는 쌍만 골라, AI에게 같은 사건인지만 다시 묻는다. 같은 사건이면 나중 기사를 뺀다.
+DUP_CHECK_MAX_PAIRS = 60   # AI 요청 한 번에 보내는 쌍 수 (한 실행에 보통 1~2회)
+
+DUP_CHECK_PROMPT = """아래는 브랜드가 겹치는 리테일 기사 쌍 목록이다. 각 쌍의 A와 B가 '같은 사건'을 다루는지 판단한다.
+
+같은 사건이란 같은 브랜드·시설의 같은 매장 개점, 같은 팝업, 같은 신상품·협업 출시, 같은 발표(실적·인수·사명 변경 등), 같은 행사·캠페인을 말한다.
+- 매체·제목·표현이 달라도, 한쪽 제목에 브랜드 이름이 없어도 내용이 같은 사건이면 같은 사건이다
+  (예: "항공·여행 B2B 파트너십…패션과 모빌리티의 이색 동맹"과 "키크, 대한항공 마일리지 몰 공식 입점 · 한정판 필로우디 출시"는 요약이 같은 협업 상품이므로 같은 사건)
+- 흥행 수치를 다르게 쓴 같은 팝업·같은 실적 발표도 같은 사건이다
+- 팝업·행사·제품의 오픈(예정)·출시 기사와, 끝난 뒤 성과(매출·방문객·거래액)를 전하는 기사는 다른 사건이다
+- 같은 브랜드라도 상품·행사·매장·발표가 다르면 다른 사건이다 (예: 이마트 창립 할인전과 이마트 스탬프 리워드 도입)
+- 애매하면 다른 사건으로 본다
+
+같은 사건인 쌍의 번호만 JSON 배열로 답한다. 예: [0, 3]. 없으면 [].
+
+기사 쌍:
+{pairs}
+"""
+
+
+def brand_keys(brands):
+    """브랜드 칸(쉼표 구분)을 비교용 글자로. 띄어쓰기·기호·대소문자 차이를 무시한다."""
+    return {k for k in (facility_key(b) for b in str(brands or "").split(",")) if len(k) >= 2}
+
+
+def second_dup_check(client, models, entries):
+    """entries: (게재일, 제목, 브랜드, 요약, 이번 실행 rows 번호 또는 None) 목록. 시트 기사 뒤에 이번 실행 기사가 들어간 순서.
+    {중복인 rows 번호: 먼저 있던 기사 제목}을 돌려준다. AI가 실패하면 빈 결과(기사는 그대로 둔다)."""
+    pairs = []
+    for k, (_, _, brands, _, row_no) in enumerate(entries):
+        if row_no is None:
+            continue
+        keys = brand_keys(brands)
+        if not keys:
+            continue
+        for m, other in enumerate(entries):
+            if m == k or (other[4] is not None and other[4] >= row_no):
+                continue      # 자기 자신, 이번 실행에서 나중에 넣은 기사와는 비교하지 않는다
+            if keys & brand_keys(other[2]):
+                pairs.append((k, m))
+    print(f"[2차 중복 확인] 브랜드가 겹치는 쌍 {len(pairs)}개")
+    found = {}
+    line = lambda e: f"{e[0]} | {e[1]} | 브랜드: {e[2] or '-'} | 요약: {e[3][:80]}"
+    for start in range(0, len(pairs), DUP_CHECK_MAX_PAIRS):
+        if CLASSIFY_STALLED or all(m in EXHAUSTED for m in models):
+            print("[2차 중복 확인] 분류 모델을 쓸 수 없어 건너뜀 (기사는 그대로 둠)")
+            break
+        chunk = pairs[start:start + DUP_CHECK_MAX_PAIRS]
+        text = "\n".join(f"[{n}]\nA: {line(entries[m])}\nB: {line(entries[k])}" for n, (k, m) in enumerate(chunk))
+        data, _ = ask_ai(client, models, DUP_CHECK_PROMPT.format(pairs=text), "2차 중복 확인")
+        if not isinstance(data, list):
+            print("[2차 중복 확인] AI 응답 실패, 이 묶음은 건너뜀 (기사는 그대로 둠)")
+            continue
+        for n in data:
+            n = int(n) if str(n).strip().isdigit() else -1
+            if 0 <= n < len(chunk):
+                k, m = chunk[n]
+                found.setdefault(entries[k][4], entries[m][1])
+        time.sleep(CLASSIFY_INTERVAL)
+    return found
+
+
 # ---------------------------------------------------------------
 # 3. 시트
 # ---------------------------------------------------------------
@@ -1036,7 +1103,17 @@ def facility_place(facility, district, loc_type):
     if len(facs) == 1:
         district = FACILITY_DISTRICT.get(facs[0], district)
         loc_type = FACILITY_LOC.get(facs[0], loc_type)
+    # 이름으로 입지 유형이 정해지는 대형 단독 매장 (코드표에 아직 없는 새 지점 대비)
+    if district and facs and all(facility_key(f).startswith(BIG_BOX_PREFIXES) for f in facs):
+        loc_type = BIG_BOX_LOC
     return district, loc_type
+
+
+# 이케아처럼 건물 전체를 혼자 쓰는 대형 매장은 '입점 시설이 없으면 가두' 규칙에 걸려 가두로 들어갔다
+# (12/16 이케아 강동점). 사용자 결정(12/17): 로드샵이 아니라 쇼핑몰로 본다.
+# 알려진 지점은 코드표 '표준 시설명'에도 등록했고, 여기서는 시설명이 이 글자로 시작하면 새 지점도 맞춘다
+BIG_BOX_PREFIXES = ("이케아", "IKEA")
+BIG_BOX_LOC = "쇼핑몰"
 
 
 # 물리적 매장 변화 우선 규칙(12/15)에서 빠지는 그룹: 흐름 분석, 해외 매장, 해외 브랜드의 국내 진입.
@@ -1803,7 +1880,9 @@ def main():
         if date and date >= today - timedelta(days=DUP_DAYS):
             recent.append((date, title, row[col["브랜드"]], row[col["한 줄 요약"]]))
     recent.sort(key=lambda r: r[0], reverse=True)
-    recent = [recent_line(f"R{n}", d.isoformat(), t, b, s) for n, (d, t, b, s) in enumerate(recent[:300], 1)]
+    # 2차 중복 확인용으로 같은 기사를 칸별로도 들고 있는다 (마지막 칸: 이번 실행 rows 번호, 시트 기사는 None)
+    recent_info = [(d.isoformat(), t, b, s, None) for d, t, b, s in recent[:300]]
+    recent = [recent_line(f"R{n}", d, t, b, s) for n, (d, t, b, s, _) in enumerate(recent_info, 1)]
 
     # 제외 기록에 있는 기사도 다시 판단하지 않는다
     ex_ws = exclude_sheet(sh)
@@ -1926,6 +2005,7 @@ def main():
 
     # 2단계 분류: 본문을 읽고 그룹·매장 변동·브랜드·장소·요약을 채움
     rows = []
+    row_items = []  # rows와 같은 순서의 원래 기사 (2차 중복 확인에서 뺄 때 제외 기록에 남기려고)
     skipped = 0
     irrelevant = []
     duplicates = []
@@ -1992,10 +2072,20 @@ def main():
                 r.get("summary", ""),
                 detail,
             ])
+            row_items.append(it)
             accepted.add(i)
             # 다음 묶음이 이 기사와의 중복도 알아볼 수 있게 최근 목록에 더한다
             recent.append(recent_line(f"R{len(recent) + 1}", rows[-1][0], it["title"], brands, r.get("summary", "")))
+            recent_info.append((rows[-1][0], it["title"], brands, r.get("summary", ""), len(rows) - 1))
         time.sleep(CLASSIFY_INTERVAL)
+
+    # 2차 중복 확인: 분류 때 AI가 놓친 중복을 브랜드가 겹치는 쌍만 다시 물어 거른다 (12/17)
+    if rows:
+        dup_rows = second_dup_check(client, classify_models, recent_info)
+        for row_no in sorted(dup_rows):
+            duplicates.append((row_items[row_no], dup_rows[row_no]))
+            exclude(row_items[row_no], f"중복(2차 확인): {dup_rows[row_no]}")
+        rows = [row for n, row in enumerate(rows) if n not in dup_rows]
 
     for it in irrelevant:
         print(f"  - 무관 판정(시트 제외): [{it['media']}] {it['title']}")
