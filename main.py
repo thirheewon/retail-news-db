@@ -1069,6 +1069,53 @@ def load_facility_aliases(code_ws):
     print(f"[시설명] 표준 시설명 {len(set(s for _, s in pairs))}개, 별칭 {len(pairs)}개, 상권 지정 {len(FACILITY_DISTRICT)}개, 입지 유형 지정 {len(FACILITY_LOC)}개 읽음")
 
 
+# 브랜드 표기 통일 (12/18). 코드표 '표준 브랜드명'·'브랜드 별칭' 열에서 실행마다 읽는다.
+# {비교용 글자: 표준 이름}. 비교용 글자는 facility_key와 같아서 띄어쓰기·기호·대소문자만 다른 표기는
+# 표준 이름 한 줄만 적어 두면 별칭 없이도 맞춰진다 (예: '마리떼프랑소와저버' → '마리떼 프랑소와 저버').
+# 한글·영문처럼 글자가 다른 표기는 별칭 칸에 적는다 (예: 표준 '에이피엘비', 별칭 'APLB')
+BRAND_ALIASES = {}
+
+
+def load_brand_aliases(code_ws):
+    """코드표의 '표준 브랜드명'(표준 이름)과 '브랜드 별칭'(쉼표 구분) 열을 읽는다."""
+    header = code_ws.row_values(1)
+    BRAND_ALIASES.clear()
+    if "표준 브랜드명" not in header:
+        return
+    names = code_ws.col_values(header.index("표준 브랜드명") + 1)[1:]
+    aliases = code_ws.col_values(header.index("브랜드 별칭") + 1)[1:] if "브랜드 별칭" in header else []
+    for k, std in enumerate(names):
+        std = std.strip()
+        if not std:
+            continue
+        for a in [std] + (aliases[k].split(",") if k < len(aliases) else []):
+            if facility_key(a):
+                BRAND_ALIASES[facility_key(a)] = std
+    print(f"[브랜드] 표준 브랜드명 {len(set(BRAND_ALIASES.values()))}개 (별칭 포함 {len(BRAND_ALIASES)}개 표기)")
+
+
+def std_brands(brands):
+    """브랜드 칸(쉼표 구분)의 각 이름을 표준 브랜드명으로 바꾸고 같은 이름은 한 번만 남긴다. 표에 없으면 그대로."""
+    out = []
+    for b in str(brands or "").split(","):
+        b = b.strip()
+        b = BRAND_ALIASES.get(facility_key(b), b) if b else b
+        if b and b not in out:
+            out.append(b)
+    return ", ".join(out)
+
+
+def brand_variant_candidates(brand_cells):
+    """표에 없는데 띄어쓰기·기호·대소문자만 다른 브랜드 표기 묶음을 찾는다 (코드표에 추가할 후보로 기록에 남긴다)."""
+    seen = {}
+    for cell in brand_cells:
+        for b in str(cell or "").split(","):
+            b = b.strip()
+            if b:
+                seen.setdefault(facility_key(b), set()).add(b)
+    return [sorted(v) for v in seen.values() if len(v) > 1]
+
+
 def std_facility(name):
     """표준 시설명 표에서 이 이름(으로 시작하는 별칭)을 찾아 표준 이름으로 바꾼다. 없으면 그대로.
     예: '용산 아이파크몰 리빙파크' → '용산 아이파크몰', 'AK PLAZA 홍대' → 'AK플라자 홍대점'"""
@@ -1109,7 +1156,7 @@ def clean_brands(brands, facility):
         if facilities and any(p in b for p in places):
             continue                 # 입점 장소(백화점·몰 등) 이름
         kept.append(b)
-    return ", ".join(kept)
+    return std_brands(", ".join(kept))
 
 
 def facility_place(facility, district, loc_type):
@@ -2078,14 +2125,22 @@ def main():
     code_ws = sh.worksheet(CODE_TAB)
     code_header = code_ws.row_values(1)
     load_facility_aliases(code_ws)
+    load_brand_aliases(code_ws)
 
     # 이미 쌓인 기사의 시설명도 표준 시설명 표로 통일하고, 표준 시설 하나만 다루는 기사는 코드표의 상권·입지 유형으로 맞춘다
     # (코드표에 별칭·시설 상권·시설 입지 유형을 더하면 다음 실행에 과거 행까지 반영된다)
     fac_col, dist_col, loc_col = (ARTICLE_COLUMNS.index(c) for c in ("시설명", "상권", "입지 유형"))
+    brand_col = ARTICLE_COLUMNS.index("브랜드")
     letter = lambda c: chr(ord("A") + c)
-    restd, n_place = [], 0
+    restd, n_place, n_brand, brand_cells = [], 0, 0, []
     for r, row in enumerate(existing[1:], start=2):
         row = row + [""] * (len(ARTICLE_COLUMNS) - len(row))
+        # 브랜드 표기 통일 (12/18): 코드표에 표준 브랜드명·별칭을 더하면 다음 실행에 과거 행까지 반영된다
+        new_brands = std_brands(row[brand_col])
+        if new_brands != row[brand_col]:
+            restd.append({"range": f"{letter(brand_col)}{r}", "values": [[new_brands]]})
+            n_brand += 1
+        brand_cells.append(new_brands)
         if not row[fac_col]:
             continue
         new = clean_facility(row[fac_col])
@@ -2097,7 +2152,11 @@ def main():
             n_place += 1
     if restd:
         art_ws.batch_update(restd, value_input_option="USER_ENTERED")
-        print(f"[시설명] 전체 기사 시설명·장소 {len(restd)}칸 수정 (상권·입지 유형을 코드표에 맞춘 기사 {n_place}건)")
+        print(f"[시설명] 전체 기사 시설명·장소·브랜드 {len(restd)}칸 수정 (상권·입지 유형을 코드표에 맞춘 기사 {n_place}건, 브랜드 표기 통일 {n_brand}건)")
+    variants = brand_variant_candidates(brand_cells)
+    if variants:
+        print(f"[브랜드 표기 후보] 띄어쓰기·대소문자만 다른 표기 {len(variants)}묶음 (코드표 '표준 브랜드명'에 하나를 적으면 통일됨): "
+              + " / ".join(" ↔ ".join(v) for v in variants))
 
     def code_list(name):
         col = code_header.index(name) + 1
