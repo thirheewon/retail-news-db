@@ -105,7 +105,10 @@ SOURCES = [
     ("한국경제", "hankyung", "https://www.hankyung.com/industry/1216"),   # F&B·뷰티패션
     ("패션인사이트", "fashioninsight", "https://www.fi.co.kr/main/list.asp?SectionStr=News&page=1"),
     ("패션인사이트", "fashioninsight", "https://www.fi.co.kr/main/list.asp?SectionStr=News&page=2"),
-    ("신영 클리핑", "stibee_clipping", "https://shinyoung.stibee.com/"),   # 리테일 섹션만, 평일 오전 10시 발행 (12/16 추가)
+    ("신영 클리핑", "stibee_clipping", "https://shinyoung.stibee.com/"),
+    # F&B 보강 (12/18 추가, 사용자 결정: 패션 + F&B 두 축). 둘 다 RSS가 없어 목록 페이지를 읽는다
+    ("브릿지경제", "viva100", "https://www.viva100.com/list/98"),                         # 프랜차이즈·창업 섹션
+    ("창업경영신문", "sbiznews", "https://sbiznews.com/news/?menu=1&menuid=7&action=list"),  # 전체기사 목록   # 리테일 섹션만, 평일 오전 10시 발행 (12/16 추가)
     # 팝가(popga.co.kr)는 기사가 아니라 팝업 목록이라 아래 '4. 팝가'에서 따로 수집한다
 ]
 
@@ -229,6 +232,59 @@ def read_hankyung(media, url):
     return items
 
 
+def read_viva100(media, url):
+    """브릿지경제 섹션 목록 (12/18): div.thum_body 마다 제목(h3 a)·요약(p.description).
+    목록에 날짜가 없고, 주소의 숫자 앞 8자리(예: /article/20261213500471)는 작성일이라 실제 배포일보다 며칠 이를 수 있다.
+    그래서 게재일은 본문을 읽을 때 기사 페이지의 '배포일'로 채우고, 주소 날짜는 못 읽었을 때만 쓴다.
+    주소 날짜가 수집 기간보다 많이 오래된 기사(목록 위쪽에 고정된 옛 기사 등)는 미리 뺀다."""
+    doc = lxml_html.fromstring(get_page(url).text)
+    oldest = datetime.now(KST).date() - timedelta(days=LOOKBACK_DAYS + 7)
+    items, seen = [], set()
+    for body in doc.xpath('//div[contains(@class,"thum_body")]'):
+        a = body.xpath('.//h3//a[@href]')
+        if not a:
+            continue
+        link = urljoin(url, a[0].get("href"))
+        m = re.search(r"/article/(\d{4})(\d{2})(\d{2})", link)
+        if link in seen or not m:
+            continue
+        seen.add(link)
+        id_date = datetime(int(m[1]), int(m[2]), int(m[3])).date()
+        if id_date < oldest:
+            continue
+        desc = body.xpath('.//p[contains(@class,"description")]')
+        it = make_item(media, clean_text(a[0].text_content()), link,
+                       clean_text(desc[0].text_content())[:300] if desc else "", None)
+        it["fallback_date"] = id_date
+        items.append(it)
+    return items
+
+
+# 창업경영신문에서 볼 필요가 없는 메뉴 (12/18): 조세/법률/특허, 정책/제도/금융, 공지사항, 인사/동정, 생활/문화/건강
+SBIZNEWS_SKIP_MENUS = {"16", "44", "27", "24", "25"}
+
+
+def read_sbiznews(media, url):
+    """창업경영신문 전체기사 목록 (12/18): a.news_stit1 이 제목, 같은 줄의 '[ 2026/12/18 ]'이 날짜. EUC-KR 페이지."""
+    doc = lxml_html.fromstring(get_page(url).text)
+    items, seen = [], set()
+    for a in doc.xpath('//a[contains(@class,"news_stit1")][@href]'):
+        link = urljoin(url, a.get("href"))
+        m = re.search(r"menuid=(\d+).*?no=(\d+)", link)
+        if not m or m[1] in SBIZNEWS_SKIP_MENUS:
+            continue
+        # 같은 기사가 page·skey 같은 꼬리만 달리 붙어 나오지 않게 주소를 정리한다
+        link = f"https://sbiznews.com/news/process.php?action=view&menuid={m[1]}&no={m[2]}"
+        if link in seen:
+            continue
+        seen.add(link)
+        row = a.xpath('ancestor::tr[1]')
+        date = to_kst_date(row[0].text_content()) if row else None
+        title = re.sub(r"^\[[^\]]{1,12}\]\s*", "", clean_text(a.text_content()))  # 맨 앞 '[기획특집]' 같은 메뉴 이름
+        items.append(make_item(media, title, link, "", date))
+    return items
+
+
 def read_fashioninsight(media, url):
     """패션인사이트 목록: 기사마다 a.inbox 안에 제목(h3.tit)·요약(p.tit_p). 날짜는 목록에 없다."""
     doc = lxml_html.fromstring(get_page(url).text)
@@ -279,6 +335,7 @@ MEDIA_BY_DOMAIN = {
     "kizmom.hankyung.com": "한국경제", "magazine.hankyung.com": "한경비즈니스",
     "apparelnews.co.kr": "어패럴뉴스", "fashionbiz.co.kr": "패션비즈", "ktnews.com": "한국섬유신문",
     "tnnews.co.kr": "테넌트뉴스", "retailtalk.co.kr": "리테일톡", "fi.co.kr": "패션인사이트", "foodbank.co.kr": "식품외식경제",
+    "sbiznews.com": "창업경영신문",
 }
 
 
@@ -365,6 +422,8 @@ READERS = {
     "hankyung": read_hankyung,
     "fashioninsight": read_fashioninsight,
     "stibee_clipping": read_stibee_clipping,
+    "viva100": read_viva100,
+    "sbiznews": read_sbiznews,
 }
 
 
@@ -399,6 +458,8 @@ def parse_date(entry):
 def page_date(page_html):
     """기사 페이지의 메타 정보에서 게재일을 찾는다. 못 찾으면 None."""
     m = re.search(r'(?:published_time|start_time|datePublished)[^>]*?(\d{4}-\d{2}-\d{2})', page_html)
+    # 브릿지경제는 메타 정보 없이 본문 위에 '배포일 2026-12-16 07:10'으로 적는다 (12/18)
+    m = m or re.search(r'배포일\s*(\d{4}-\d{2}-\d{2})', page_html)
     return to_kst_date(m[1]) if m else None
 
 
