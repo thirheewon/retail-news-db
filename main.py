@@ -260,6 +260,10 @@ def read_viva100(media, url):
     return items
 
 
+# 리징(LM) 기준으로만 거르는 매체 (12/18 사용자 결정). 프랜차이즈·창업 매체는 신메뉴·할인·창업 제도 기사가 많아서
+# 키워드 통과 없이 모두 LM 전용 1차 선별(LM_SCREEN_PROMPT)을 거치고, 2단계 분류에서도 LM 기준(PROMPT 안)으로 판단한다
+LM_STRICT_MEDIA = {"브릿지경제", "창업경영신문"}
+
 # 창업경영신문에서 볼 필요가 없는 메뉴 (12/18): 조세/법률/특허, 정책/제도/금융, 공지사항, 인사/동정, 생활/문화/건강
 SBIZNEWS_SKIP_MENUS = {"16", "44", "27", "24", "25"}
 
@@ -536,6 +540,31 @@ SCREEN_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, �
 {articles}
 """
 
+LM_SCREEN_PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일 임차 자문)의 리서치 보조다.
+아래는 프랜차이즈·창업 전문 매체 기사 목록이다. 리테일 리징(테넌트 유치·관리) 실무에 쓸 정보가 있을 가능성이 있는 기사만 고른다.
+애매하면 포함한다 (다음 단계에서 본문을 읽고 다시 판단한다).
+
+포함:
+- 외식·리테일 브랜드의 매장 출점·폐점·이전·리뉴얼, 몇 호점 개점, 특정 상권·쇼핑몰·역사·병원 같은 특수상권 입점
+- 매장 포맷·콘셉트 전환(플래그십, 대형화·소형화, 배달 전문 → 홀 매장 등)
+- 브랜드의 매장 수 증감, 가맹점 개점·계약종료·해지, 가맹점 평균 매출 같은 확장성·안정성 지표
+- 출점 계획, 해외 출점·마스터프랜차이즈 계약, 새 브랜드 론칭
+- 브랜드·가맹본부의 실적, 투자, 인수합병, 자본잠식·회생 같은 재무 위기
+- 외식·상권 트렌드 (예: 프랜차이즈 브랜드 순감소, 특정 업종 출점 경쟁)
+
+제외:
+- 신메뉴·가격 인상·할인·이벤트·광고 모델처럼 매장과 무관한 제품·마케팅 소식
+- 창업 지원 제도·세무·법률·정책 자금·박람회·교육·창업 일반론 칼럼
+- 여러 소형 브랜드의 등록·명의변경을 나열하는 일일 목록형 기사
+- 수상·표창, 사회공헌·기부, 임원 인사
+
+각 기사는 번호, 제목, 짧은 요약으로 주어진다.
+포함할 기사의 번호만 JSON 배열로 답하라. 예: [0, 2, 5]
+다른 말은 쓰지 마라.
+
+{articles}
+"""
+
 PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일 임차 자문)의 리서치 보조다.
 아래 기사들의 본문을 끝까지 읽고 JSON 배열로만 답하라. 다른 말은 쓰지 마라.
 제목에 쓰인 단어가 아니라, 본문이 실제로 무엇을 말하는지를 기준으로 판단한다.
@@ -568,6 +597,11 @@ PROMPT = """너는 한국 리테일 부동산 회사(쇼핑몰 리징, 리테일
   고객이 쓰는 배송 서비스(퀵배송·새벽배송 확대, 배달비 변경)는 지금처럼 제품·서비스·마케팅·행사(서비스)다
   한쪽의 주장 기사와 다른 쪽의 반박 기사는 같은 사건이다
   여러 브랜드의 상품 전략 흐름(예: 색조 브랜드들이 멀티유즈·한정 구성으로 품목을 세분화)을 다룬 기사는 true (group=트렌드)
+  [리징 기준 매체] 매체가 브릿지경제·창업경영신문인 기사는 리테일 리징(테넌트 유치·관리)에 쓸 정보가 있을 때만 true다:
+  매장 출점·폐점·이전·리뉴얼과 입지(특수상권·쇼핑몰 입점 포함), 매장 포맷 전환, 브랜드의 매장 수 증감·가맹점 개점·계약종료·해지·가맹점 평균 매출,
+  출점 계획·해외 출점·새 브랜드 론칭, 실적·투자·인수합병·재무 위기, 외식·상권 트렌드.
+  같은 매체의 신메뉴·가격·할인·이벤트·광고 모델, 창업 제도·세무·법률·정책 자금·박람회·교육·창업 일반론 칼럼,
+  여러 소형 브랜드의 등록·명의변경 일일 목록은 false (다른 매체 기사에는 이 줄을 적용하지 않는다)
 - "group": 기사의 핵심 주제에 가장 맞는 그룹 하나
 - "store_change": 기사에서 매장이 실제로 생기거나 없어졌는지. 아래 '매장 변동 목록' 중 하나. 해당 사항이 없으면 ""
 - "brands": 기사의 주인공인 브랜드명 (여러 개면 쉼표로 구분, 없으면 "")
@@ -975,14 +1009,16 @@ def ask_ai(client, models, prompt, label, long_wait=False):
     return None, None
 
 
-def screen(client, models, items):
+def screen(client, models, items, prompt=None):
     """1단계: 키워드에 걸리지 않은 기사를 AI가 제목과 RSS 요약만 보고 1차 선별한다.
-    포함할 기사의 번호 집합을 돌려준다. AI가 실패하면 빈 집합(다음 실행 때 다시 선별)."""
+    포함할 기사의 번호 집합을 돌려준다. AI가 실패하면 빈 집합(다음 실행 때 다시 선별).
+    prompt를 주면 그 기준으로 고른다 (리징 기준 매체는 LM_SCREEN_PROMPT, 12/18)."""
+    prompt = prompt or SCREEN_PROMPT
     keep = set()
     for start in range(0, len(items), SCREEN_BATCH):
         batch = items[start:start + SCREEN_BATCH]
         lines = [f"[{i}] 제목: {it['title']} / 요약: {it['summary'][:150]}" for i, it in enumerate(batch)]
-        data, _ = ask_ai(client, models, SCREEN_PROMPT.format(articles="\n".join(lines)), "1차 선별")
+        data, _ = ask_ai(client, models, prompt.format(articles="\n".join(lines)), "1차 선별")
         if isinstance(data, list):
             keep |= {start + i for i in data if isinstance(i, int) and 0 <= i < len(batch)}
         time.sleep(LITE_INTERVAL)
@@ -2312,13 +2348,20 @@ def main():
 
     # 1단계 선별: 키워드에 걸린 기사는 바로 통과, 나머지는 AI가 제목·요약을 보고 판단
     # 신영 클리핑 리테일 섹션 기사(prescreened)는 사람이 이미 골랐으므로 키워드 통과와 같이 바로 보낸다
+    # 리징 기준 매체(LM_STRICT_MEDIA)는 키워드 통과 없이 모두 LM 전용 선별을 거친다 (12/18)
+    strict = [it for it in fresh if it["media"] in LM_STRICT_MEDIA]
+    normal = [it for it in fresh if it["media"] not in LM_STRICT_MEDIA]
     passed = lambda it: it.get("prescreened") or keyword_hit(it)
-    hits = [it for it in fresh if passed(it)]
-    others = [it for it in fresh if not passed(it)]
+    hits = [it for it in normal if passed(it)]
+    others = [it for it in normal if not passed(it)]
     picked = screen(client, screen_models, others) if others else set()
-    candidates = hits + [it for i, it in enumerate(others) if i in picked]
-    dropped = [it for i, it in enumerate(others) if i not in picked]
-    print(f"[1차 선별] 키워드·신영 클리핑 통과 {len(hits)}건, AI 추가 통과 {len(picked)}건, 제외 {len(dropped)}건")
+    lm_picked = screen(client, screen_models, strict, LM_SCREEN_PROMPT) if strict else set()
+    candidates = (hits + [it for i, it in enumerate(others) if i in picked]
+                  + [it for i, it in enumerate(strict) if i in lm_picked])
+    dropped = ([it for i, it in enumerate(others) if i not in picked]
+               + [it for i, it in enumerate(strict) if i not in lm_picked])
+    print(f"[1차 선별] 키워드·신영 클리핑 통과 {len(hits)}건, AI 추가 통과 {len(picked)}건, 제외 {len(dropped)}건"
+          + (f" (리징 기준 매체 {len(strict)}건 중 통과 {len(lm_picked)}건)" if strict else ""))
     for it in dropped:
         print(f"  - 제외: [{it['media']}] {it['title']}")
         exclude(it, "1차 선별 제외")
