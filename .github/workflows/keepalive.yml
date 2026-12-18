@@ -1,0 +1,35 @@
+name: keepalive
+
+# 공개 저장소는 60일 동안 저장소 활동(커밋 등)이 없으면 GitHub가 예약 실행을 자동으로 끈다.
+# 예약 실행이 돈 것은 활동으로 치지 않는다(결과는 구글 시트에만 쓰고 저장소는 그대로이기 때문).
+# 그래서 한 달에 한 번 .github/keepalive.txt에 날짜를 적어 커밋한다. 사람이 손대지 않아도 60일 카운트가 다시 시작된다.
+# 혹시 daily-news가 이미 꺼져 있으면 다시 켜는 단계도 함께 둔다.
+on:
+  schedule:
+    - cron: "17 3 1 * *"    # 매달 1일 03:17 UTC (한국 12:17). 정각은 예약이 몰려 피함
+  workflow_dispatch:        # Actions 화면에서 직접 실행하는 버튼
+
+permissions:
+  contents: write   # keepalive.txt 커밋
+  actions: write    # daily-news 워크플로 다시 켜기
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 날짜 기록 후 커밋
+        run: |
+          TZ=Asia/Seoul date '+%Y-%m-%d %H:%M KST 자동 기록 (keepalive.yml)' > .github/keepalive.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/keepalive.txt
+          git commit -m "keepalive: 예약 실행 유지용 월간 기록"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: daily-news 예약 실행이 꺼져 있으면 다시 켜기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow enable daily.yml --repo "${GITHUB_REPOSITORY}" || echo "다시 켜기 실패(이미 켜져 있으면 무시해도 됨)"
