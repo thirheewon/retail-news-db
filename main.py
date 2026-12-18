@@ -55,6 +55,10 @@ CODE_TAB = "코드표"
 # 세부 유형을 쓰는 그룹과 그 값 (12/15 사용자 요청: 한 탭에 네 요소가 섞여 행마다 사유를 구분하려고)
 DETAIL_GROUP = "제품·서비스·마케팅·행사"
 DETAIL_TYPES = ["제품", "서비스", "마케팅", "행사"]
+# 그룹 탭 9개. 각 탭 A2 수식이 '전체 기사'에서 그 그룹 기사를 모아 보여 준다.
+# 수식 결과는 탭에 있는 행 수만큼만 보이므로, 실행마다 grow_group_tabs()가 기사 수보다 넉넉하게 행을 늘린다 (12/18)
+GROUP_TABS = ["개점·출점", "폐점·퇴점", "팝업", "공간 전략", "국내 진출", "해외 진출", "실적·경영", "제품·서비스·마케팅·행사", "트렌드"]
+GROUP_TAB_SPARE_ROWS = 200  # 기사 수보다 더 둘 여유 행
 
 # Gemini 모델 이름. 비워 두면 실행할 때 쓸 수 있는 Flash 모델을 자동으로 고른다.
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "")
@@ -1981,6 +1985,30 @@ def sort_articles(ws):
     print(f"[정렬] '{ARTICLE_TAB}' 게재일 최신순으로 정렬")
 
 
+def grow_group_tabs(art_ws):
+    """그룹 탭 행 수를 '전체 기사' 기사 수 + 여유분 이상으로 늘리고, A열(게재일) 날짜 서식을 다시 건다 (12/18).
+    그룹 탭은 1000행으로 만들어져 있어, 한 그룹 기사가 1000건을 넘으면 수식 결과가 들어갈 자리가 없다.
+    날짜 서식도 탭을 만들 때 2~200행에만 걸려 201행부터 46363 같은 숫자로 보였다(12/18 사용자 지적).
+    한 그룹 기사 수는 전체 기사 수를 넘을 수 없으므로 전체 기사 수를 기준으로 잡는다."""
+    need = len(art_ws.col_values(1)) + GROUP_TAB_SPARE_ROWS  # 머리글·팝업 탭 구분 행 포함해도 충분
+    sh = art_ws.spreadsheet
+    requests, grown = [], []
+    for ws in sh.worksheets():
+        if ws.title not in GROUP_TABS:
+            continue
+        if ws.row_count < need:
+            requests.append({"appendDimension": {"sheetId": ws.id, "dimension": "ROWS", "length": need - ws.row_count}})
+            grown.append(f"{ws.title} {ws.row_count}→{need}")
+        requests.append({"repeatCell": {
+            "range": {"sheetId": ws.id, "startRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 1},
+            "cell": {"userEnteredFormat": {"numberFormat": {"type": "DATE", "pattern": "yyyy-mm-dd"}}},
+            "fields": "userEnteredFormat.numberFormat",
+        }})
+    if requests:
+        sh.batch_update({"requests": requests})
+    print(f"[그룹 탭] 행 늘림: {', '.join(grown)}" if grown else f"[그룹 탭] 행 충분 (기준 {need}행)")
+
+
 MEDIA_CODE_ROWS = 300  # 매체 드롭다운이 읽는 코드표 범위 끝 행
 
 
@@ -2270,3 +2298,8 @@ if __name__ == "__main__":
                 sort_articles(ART_WS)
             except Exception as e:
                 print(f"[정렬 실패] {e}")
+            # 그룹 탭 행 수·날짜 서식 (12/18)
+            try:
+                grow_group_tabs(ART_WS)
+            except Exception as e:
+                print(f"[그룹 탭 행 늘리기 실패] {e}")
