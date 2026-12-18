@@ -19,6 +19,7 @@ import os
 import re
 import sys
 import time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin, urlparse
 
@@ -1106,14 +1107,42 @@ def std_brands(brands):
 
 
 def brand_variant_candidates(brand_cells):
-    """표에 없는데 띄어쓰기·기호·대소문자만 다른 브랜드 표기 묶음을 찾는다 (코드표에 추가할 후보로 기록에 남긴다)."""
+    """띄어쓰기·기호·대소문자만 다른 브랜드 표기 묶음을 찾는다 (12/18).
+    [(표준으로 삼을 표기, [다른 표기들])]. 표준은 시트에서 가장 많이 쓰인 표기, 같으면 띄어쓰기가 있는(긴) 표기, 그다음 가나다순."""
     seen = {}
     for cell in brand_cells:
         for b in str(cell or "").split(","):
             b = b.strip()
             if b:
-                seen.setdefault(facility_key(b), set()).add(b)
-    return [sorted(v) for v in seen.values() if len(v) > 1]
+                seen.setdefault(facility_key(b), Counter())[b] += 1
+    groups = []
+    for cnt in seen.values():
+        if len(cnt) > 1:
+            names = sorted(cnt, key=lambda n: (-cnt[n], -len(n), n))
+            groups.append((names[0], names[1:]))
+    return groups
+
+
+def register_brand_variants(code_ws, groups):
+    """띄어쓰기 차이 묶음을 코드표 '표준 브랜드명'·'브랜드 별칭' 끝에 자동으로 더하고 BRAND_ALIASES에도 넣는다 (12/18 사용자 결정).
+    '브랜드 등록' 열에 '자동 날짜'를 적어 사람이 넣은 줄과 구분한다. 글자가 다른 표기(한글↔영문)는 사람이 직접 넣는다."""
+    header = code_ws.row_values(1)
+    if "표준 브랜드명" not in header or "브랜드 별칭" not in header:
+        print("[브랜드] 코드표에 '표준 브랜드명'·'브랜드 별칭' 열이 없어 자동 등록을 건너뜀")
+        return
+    c_std = header.index("표준 브랜드명") + 1
+    c_src = header.index("브랜드 등록") + 1 if "브랜드 등록" in header else None
+    first = len(code_ws.col_values(c_std)) + 1
+    today = datetime.now(KST).strftime("%m/%d")
+    rows = [[std, ", ".join(others)] + ([f"자동 {today}"] if c_src else []) for std, others in groups]
+    last_col = chr(ord("A") + c_std - 1 + len(rows[0]) - 1)
+    code_ws.update(values=rows, range_name=f"{chr(ord('A') + c_std - 1)}{first}:{last_col}{first + len(rows) - 1}",
+                   value_input_option="RAW")
+    for std, others in groups:
+        for a in [std] + others:
+            BRAND_ALIASES[facility_key(a)] = std
+    print(f"[브랜드] 띄어쓰기 차이 {len(groups)}묶음 코드표에 자동 등록: "
+          + " / ".join(f"{std} ← {', '.join(others)}" for std, others in groups))
 
 
 def std_facility(name):
@@ -2132,7 +2161,15 @@ def main():
     fac_col, dist_col, loc_col = (ARTICLE_COLUMNS.index(c) for c in ("시설명", "상권", "입지 유형"))
     brand_col = ARTICLE_COLUMNS.index("브랜드")
     letter = lambda c: chr(ord("A") + c)
-    restd, n_place, n_brand, brand_cells = [], 0, 0, []
+    restd, n_place, n_brand = [], 0, 0
+    # 띄어쓰기만 다른 브랜드 표기는 코드표에 자동 등록한 뒤 아래에서 함께 통일한다 (12/18)
+    try:
+        variants = brand_variant_candidates(
+            std_brands((row + [""] * len(ARTICLE_COLUMNS))[brand_col]) for row in existing[1:])
+        if variants:
+            register_brand_variants(code_ws, variants)
+    except Exception as e:
+        print(f"[브랜드 자동 등록 실패] {e}")
     for r, row in enumerate(existing[1:], start=2):
         row = row + [""] * (len(ARTICLE_COLUMNS) - len(row))
         # 브랜드 표기 통일 (12/18): 코드표에 표준 브랜드명·별칭을 더하면 다음 실행에 과거 행까지 반영된다
@@ -2140,7 +2177,6 @@ def main():
         if new_brands != row[brand_col]:
             restd.append({"range": f"{letter(brand_col)}{r}", "values": [[new_brands]]})
             n_brand += 1
-        brand_cells.append(new_brands)
         if not row[fac_col]:
             continue
         new = clean_facility(row[fac_col])
@@ -2153,10 +2189,6 @@ def main():
     if restd:
         art_ws.batch_update(restd, value_input_option="USER_ENTERED")
         print(f"[시설명] 전체 기사 시설명·장소·브랜드 {len(restd)}칸 수정 (상권·입지 유형을 코드표에 맞춘 기사 {n_place}건, 브랜드 표기 통일 {n_brand}건)")
-    variants = brand_variant_candidates(brand_cells)
-    if variants:
-        print(f"[브랜드 표기 후보] 띄어쓰기·대소문자만 다른 표기 {len(variants)}묶음 (코드표 '표준 브랜드명'에 하나를 적으면 통일됨): "
-              + " / ".join(" ↔ ".join(v) for v in variants))
 
     def code_list(name):
         col = code_header.index(name) + 1
